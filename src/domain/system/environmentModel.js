@@ -92,7 +92,7 @@ function describeLifePotential(kind, lifePotential) {
   }
 
   if (lifePotential >= 0.55) {
-    return "可塑生命窗口";
+    return "可塑生机带";
   }
 
   if (lifePotential >= 0.32) {
