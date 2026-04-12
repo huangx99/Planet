@@ -1,0 +1,1227 @@
+import * as THREE from "../../vendor/three.module.js";
+import { OrbitControls } from "../../vendor/OrbitControls.js";
+import { createPRNG, hashSeed } from "../core/random.js";
+import {
+  ATMOSPHERE_FRAGMENT_SHADER,
+  ATMOSPHERE_VERTEX_SHADER,
+  CLOUD_FRAGMENT_SHADER,
+  CLOUD_VERTEX_SHADER,
+  PLANET_FRAGMENT_SHADER,
+  PLANET_VERTEX_SHADER,
+} from "./planetDetailShaders.js";
+
+const TAU = Math.PI * 2;
+const SYSTEM_BACKGROUND_COLOR = 0x060b13;
+
+function orbitToSceneSemiMajorAxis(orbitAU) {
+  return 3.6 + Math.log2(orbitAU + 1) * 4.4;
+}
+
+function planetToSceneRadius(planet) {
+  return 0.1 + Math.pow(Math.max(planet.radiusEarth, 0.08), 0.42) * 0.18;
+}
+
+function moonToSceneRadius(moon) {
+  return 0.012 + Math.pow(Math.max(moon.radiusEarth, 0.01), 0.4) * 0.038;
+}
+
+function moonOrbitToSceneRadius(planetRadius, orbitRadiusPlanetRadii) {
+  return planetRadius * (0.8 + Math.log2(orbitRadiusPlanetRadii + 1) * 0.58);
+}
+
+function clampMoonOrbitRadius(sceneOrbitRadius, planetRadius, moonRadius, laneWidth) {
+  const hardMax = Math.max(planetRadius * 2.1, laneWidth * 0.34);
+  return Math.min(sceneOrbitRadius, hardMax - moonRadius * 1.2);
+}
+
+function overviewMoonRenderLimit(planet) {
+  if (planet.kind === "gas-giant") {
+    return 18;
+  }
+
+  if (planet.kind === "ice-giant") {
+    return 12;
+  }
+
+  return 8;
+}
+
+function detailMoonOrbitRadius(planet, moon, moonIndex, moonCount) {
+  const sourceMin = planet.moons[0]?.orbitRadiusPlanetRadii ?? moon.orbitRadiusPlanetRadii;
+  const sourceMax = planet.moons[planet.moons.length - 1]?.orbitRadiusPlanetRadii ?? moon.orbitRadiusPlanetRadii;
+  const sourceRange = Math.max(sourceMax - sourceMin, 1e-6);
+  const normalizedOrbit = THREE.MathUtils.clamp((moon.orbitRadiusPlanetRadii - sourceMin) / sourceRange, 0, 1);
+  const fallbackOrbit = moonCount <= 1 ? 0.5 : moonIndex / (moonCount - 1);
+  const orbitBias = sourceMax - sourceMin < 0.01 ? fallbackOrbit : normalizedOrbit;
+  const ringOuterRadius = planet.ring ? 1.92 + planet.ring.outerFactor * 0.18 : 0;
+  const innerRadius = Math.max(planet.kind.includes("giant") ? 2.5 : 2.2, ringOuterRadius + 0.34);
+  const outerRadius = planet.kind.includes("giant") ? 9.2 : 6.6;
+  return innerRadius + (outerRadius - innerRadius) * Math.pow(orbitBias, planet.kind.includes("giant") ? 0.82 : 0.92);
+}
+
+function detailMoonRadius(planet, moon, moonCount) {
+  const densityScale = THREE.MathUtils.clamp(1.02 - moonCount / 180, 0.34, 1);
+  const baseRadius = planet.kind.includes("giant") ? 0.028 : 0.044;
+  const sizeScale = planet.kind.includes("giant") ? 0.055 : 0.07;
+  return (baseRadius + Math.pow(Math.max(moon.radiusEarth, 0.01), 0.42) * sizeScale) * densityScale;
+}
+
+function shouldRenderDetailMoonOrbit(index, moonCount) {
+  if (moonCount <= 18) {
+    return true;
+  }
+
+  if (index === 0 || index === moonCount - 1) {
+    return true;
+  }
+
+  return index % Math.max(2, Math.ceil(moonCount / 18)) === 0;
+}
+
+function solveEccentricAnomaly(meanAnomaly, eccentricity) {
+  let eccentricAnomaly = meanAnomaly;
+  for (let index = 0; index < 5; index += 1) {
+    eccentricAnomaly -=
+      (eccentricAnomaly - eccentricity * Math.sin(eccentricAnomaly) - meanAnomaly) /
+      (1 - eccentricity * Math.cos(eccentricAnomaly));
+  }
+  return eccentricAnomaly;
+}
+
+function orbitalElementsToRadians(elements) {
+  return {
+    inclination: THREE.MathUtils.degToRad(elements?.inclinationDeg ?? 0),
+    ascendingNode: THREE.MathUtils.degToRad(elements?.ascendingNodeDeg ?? 0),
+    argumentPeriapsis: THREE.MathUtils.degToRad(elements?.argumentPeriapsisDeg ?? 0),
+  };
+}
+
+function positionOnOrbit(semiMajorAxis, eccentricity, anomaly, elements) {
+  const eccentricAnomaly = solveEccentricAnomaly(anomaly, eccentricity);
+  const radius = semiMajorAxis * (1 - eccentricity * Math.cos(eccentricAnomaly));
+  const trueAnomaly =
+    2 *
+    Math.atan2(
+      Math.sqrt(1 + eccentricity) * Math.sin(eccentricAnomaly * 0.5),
+      Math.sqrt(Math.max(1 - eccentricity, 1e-6)) * Math.cos(eccentricAnomaly * 0.5),
+    );
+  const angles = orbitalElementsToRadians(elements);
+  const argument = angles.argumentPeriapsis + trueAnomaly;
+  const cosNode = Math.cos(angles.ascendingNode);
+  const sinNode = Math.sin(angles.ascendingNode);
+  const cosArgument = Math.cos(argument);
+  const sinArgument = Math.sin(argument);
+  const cosInclination = Math.cos(angles.inclination);
+  const sinInclination = Math.sin(angles.inclination);
+
+  return new THREE.Vector3(
+    radius * (cosNode * cosArgument - sinNode * sinArgument * cosInclination),
+    radius * (sinArgument * sinInclination),
+    radius * (sinNode * cosArgument + cosNode * sinArgument * cosInclination),
+  );
+}
+
+function createOrbitLine(semiMajorAxis, eccentricity, elements, color, opacity = 0.18) {
+  const segments = 192;
+  const points = [];
+
+  for (let index = 0; index <= segments; index += 1) {
+    const anomaly = (index / segments) * TAU;
+    points.push(positionOnOrbit(semiMajorAxis, eccentricity, anomaly, elements));
+  }
+
+  const geometry = new THREE.BufferGeometry().setFromPoints(points);
+  return new THREE.LineLoop(
+    geometry,
+    new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+    }),
+  );
+}
+
+function overviewOrbitOpacity(planet, isOccupiedPlanet) {
+  if (isOccupiedPlanet) {
+    return 0.3;
+  }
+  return 0.16;
+}
+
+function shouldShowOverviewOrbitLine() {
+  return true;
+}
+
+function planetDisplayPeriodSeconds(periodYears) {
+  return 12 + Math.log2(periodYears + 1) * 18;
+}
+
+function moonDisplayPeriodSeconds(periodDays) {
+  return 4 + Math.log2(periodDays + 1) * 2.6;
+}
+
+function randomSphericalPoint(rand, radius) {
+  const theta = rand() * TAU;
+  const phi = Math.acos(2 * rand() - 1);
+  return new THREE.Vector3(
+    radius * Math.sin(phi) * Math.cos(theta),
+    radius * Math.cos(phi),
+    radius * Math.sin(phi) * Math.sin(theta),
+  );
+}
+
+function smoothPulse(value) {
+  return Math.sin(value * Math.PI);
+}
+
+function createStripedRingTexture(seedKey) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 32;
+  const context = canvas.getContext("2d");
+  const rand = createPRNG(`ring-texture:${seedKey}`);
+  const image = context.createImageData(canvas.width, canvas.height);
+
+  for (let x = 0; x < canvas.width; x += 1) {
+    const radial = x / (canvas.width - 1);
+    const edgeFade = Math.sin(radial * Math.PI);
+    const broadBands = 0.58 + 0.34 * Math.sin(radial * 34 + rand() * TAU);
+    const fineBands = 0.76 + 0.24 * Math.sin(radial * 180 + rand() * TAU);
+    const alpha = Math.max(0, edgeFade * broadBands * fineBands);
+
+    for (let y = 0; y < canvas.height; y += 1) {
+      const index = (y * canvas.width + x) * 4;
+      const verticalFade = 0.78 + 0.22 * Math.sin((y / canvas.height) * Math.PI);
+      const value = 210 + Math.floor(35 * broadBands);
+      image.data[index] = value;
+      image.data[index + 1] = value;
+      image.data[index + 2] = value - 12;
+      image.data[index + 3] = Math.round(alpha * verticalFade * 255);
+    }
+  }
+
+  context.putImageData(image, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createOverviewPlanetTexture(systemSeed, planet) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 128;
+  const context = canvas.getContext("2d");
+  const rand = createPRNG(`overview-planet:${systemSeed}:${planet.name}`);
+  const { colors } = planet.visuals;
+  const isWetWorld = planet.environment.water >= 4.5;
+
+  if (planet.kind.includes("giant")) {
+    const gradient = context.createLinearGradient(0, 0, 0, canvas.height);
+    gradient.addColorStop(0, colors.landHigh);
+    gradient.addColorStop(0.22, colors.oceanShallow);
+    gradient.addColorStop(0.42, colors.landLow);
+    gradient.addColorStop(0.7, colors.oceanDeep);
+    gradient.addColorStop(1, colors.landHigh);
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    for (let band = 0; band < 18; band += 1) {
+      const y = (band / 16) * canvas.height;
+      const height = 6 + rand() * 16;
+      context.globalAlpha = 0.24 + rand() * 0.22;
+      context.fillStyle = band % 2 === 0 ? colors.oceanShallow : colors.landHigh;
+      context.fillRect(0, y, canvas.width, height);
+    }
+
+    for (let storm = 0; storm < 5; storm += 1) {
+      const x = rand() * canvas.width;
+      const y = rand() * canvas.height;
+      const radius = 8 + rand() * 18;
+      const stormGradient = context.createRadialGradient(x, y, radius * 0.2, x, y, radius);
+      stormGradient.addColorStop(0, "rgba(255,244,224,0.62)");
+      stormGradient.addColorStop(1, "rgba(255,255,255,0)");
+      context.fillStyle = stormGradient;
+      context.beginPath();
+      context.ellipse(x, y, radius * 1.6, radius, rand() * Math.PI, 0, Math.PI * 2);
+      context.fill();
+    }
+  } else {
+    context.fillStyle = isWetWorld ? colors.oceanDeep : colors.landLow;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    for (let layer = 0; layer < 24; layer += 1) {
+      const x = rand() * canvas.width;
+      const y = rand() * canvas.height;
+      const rx = 16 + rand() * 56;
+      const ry = 10 + rand() * 26;
+      context.fillStyle = layer % 3 === 0 ? colors.landHigh : colors.landLow;
+      context.globalAlpha = 0.68 + rand() * 0.24;
+      context.beginPath();
+      context.ellipse(x, y, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+      context.fill();
+    }
+
+    if (isWetWorld) {
+      for (let coast = 0; coast < 10; coast += 1) {
+        const x = rand() * canvas.width;
+        const y = rand() * canvas.height;
+        const rx = 10 + rand() * 36;
+        const ry = 6 + rand() * 18;
+        context.globalAlpha = 0.24 + rand() * 0.14;
+        context.fillStyle = colors.oceanShallow;
+        context.beginPath();
+        context.ellipse(x, y, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+
+    if (planet.visuals.iceAmount > 0.2) {
+      context.globalAlpha = 0.85;
+      context.fillStyle = "rgba(245,248,252,0.85)";
+      context.fillRect(0, 0, canvas.width, 14 + planet.visuals.iceAmount * 28);
+      context.fillRect(0, canvas.height - (14 + planet.visuals.iceAmount * 28), canvas.width, 14 + planet.visuals.iceAmount * 28);
+    }
+
+    if (planet.visuals.dryness > 0.45) {
+      for (let band = 0; band < 6; band += 1) {
+        context.globalAlpha = 0.18 + rand() * 0.16;
+        context.fillStyle = "rgba(224,186,118,0.72)";
+        context.fillRect(0, (0.18 + band * 0.12 + rand() * 0.04) * canvas.height, canvas.width, 5 + rand() * 8);
+      }
+    }
+
+    context.globalAlpha = 0.14;
+    context.fillStyle = "rgba(0,0,0,0.9)";
+    for (let shadow = 0; shadow < 14; shadow += 1) {
+      const x = rand() * canvas.width;
+      const y = rand() * canvas.height;
+      const rx = 14 + rand() * 54;
+      const ry = 8 + rand() * 22;
+      context.beginPath();
+      context.ellipse(x, y, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+
+  context.globalAlpha = 1;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createPlanetLabelTexture(text, { isHome = false, isSelected = false } = {}) {
+  const paddingX = 24;
+  const paddingY = 14;
+  const fontSize = 30;
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  context.font = `600 ${fontSize}px "Space Grotesk", "Noto Sans SC", sans-serif`;
+  const metrics = context.measureText(text);
+  canvas.width = Math.ceil(metrics.width + paddingX * 2);
+  canvas.height = Math.ceil(fontSize + paddingY * 2);
+
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.font = `600 ${fontSize}px "Space Grotesk", "Noto Sans SC", sans-serif`;
+  context.textBaseline = "middle";
+  context.textAlign = "center";
+
+  const radius = 18;
+  const background = isHome ? "rgba(139, 220, 255, 0.92)" : isSelected ? "rgba(84, 120, 160, 0.9)" : "rgba(12, 20, 32, 0.78)";
+  const border = isHome ? "rgba(255,255,255,0.95)" : isSelected ? "rgba(139,220,255,0.9)" : "rgba(255,255,255,0.16)";
+  const textColor = isHome ? "#05101c" : "#f5f7fb";
+
+  context.beginPath();
+  context.moveTo(radius, 0);
+  context.lineTo(canvas.width - radius, 0);
+  context.quadraticCurveTo(canvas.width, 0, canvas.width, radius);
+  context.lineTo(canvas.width, canvas.height - radius);
+  context.quadraticCurveTo(canvas.width, canvas.height, canvas.width - radius, canvas.height);
+  context.lineTo(radius, canvas.height);
+  context.quadraticCurveTo(0, canvas.height, 0, canvas.height - radius);
+  context.lineTo(0, radius);
+  context.quadraticCurveTo(0, 0, radius, 0);
+  context.closePath();
+  context.fillStyle = background;
+  context.fill();
+  context.lineWidth = isHome ? 4 : 2;
+  context.strokeStyle = border;
+  context.stroke();
+
+  context.fillStyle = textColor;
+  context.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return {
+    texture,
+    aspect: canvas.width / canvas.height,
+  };
+}
+
+export class StarSystemRenderer {
+  constructor(viewportElement) {
+    this.viewportElement = viewportElement;
+    this.ready = false;
+    this.onResize = null;
+    this.onPlanetActivate = null;
+    this.system = null;
+    this.focusPlanet = null;
+    this.mode = "system";
+    this.selectedPlanetIndex = 0;
+    this.bodyRecords = [];
+
+    this.renderer = null;
+    this.scene = null;
+    this.camera = null;
+    this.controls = null;
+    this.clock = null;
+    this.sunLight = null;
+    this.ambientLight = null;
+    this.overviewGroup = null;
+    this.detailGroup = null;
+    this.starfieldGeometry = null;
+    this.starfield = null;
+    this.systemStarMesh = null;
+    this.detailStarGlow = null;
+    this.starGeometry = null;
+    this.planetGeometry = null;
+    this.moonGeometry = null;
+    this.detailUniforms = null;
+    this.detailCloudUniforms = null;
+    this.detailAtmosphereMaterial = null;
+    this.detailCloudMesh = null;
+    this.detailPlanetGroup = null;
+    this.detailSatelliteGroup = null;
+    this.detailMoonRecords = [];
+    this.detailRingMeshes = [];
+    this.meteorGroup = null;
+    this.meteorRecords = [];
+    this.raycaster = new THREE.Raycaster();
+    this.pointer = new THREE.Vector2();
+
+    this.init();
+  }
+
+  init() {
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      this.renderer.setSize(this.viewportElement.clientWidth, this.viewportElement.clientHeight);
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 0.9;
+      this.renderer.setClearColor(SYSTEM_BACKGROUND_COLOR, 1);
+      this.viewportElement.appendChild(this.renderer.domElement);
+
+      this.scene = new THREE.Scene();
+      this.scene.background = new THREE.Color(SYSTEM_BACKGROUND_COLOR);
+      this.scene.fog = new THREE.FogExp2(0x070c16, 0.018);
+
+      this.camera = new THREE.PerspectiveCamera(46, this.viewportElement.clientWidth / this.viewportElement.clientHeight, 0.1, 400);
+      this.camera.position.set(0, 24, 32);
+
+      this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+      this.controls.enablePan = false;
+      this.controls.enableDamping = true;
+
+      this.ambientLight = new THREE.AmbientLight(0x7b8faf, 0.42);
+      this.scene.add(this.ambientLight);
+
+      this.sunLight = new THREE.DirectionalLight(0xffffff, 1.6);
+      this.sunLight.position.set(8, 4, 10);
+      this.scene.add(this.sunLight);
+
+      this.overviewGroup = new THREE.Group();
+      this.overviewGroup.rotation.x = 0.34;
+      this.scene.add(this.overviewGroup);
+
+      this.detailGroup = new THREE.Group();
+      this.detailGroup.visible = false;
+      this.scene.add(this.detailGroup);
+
+      this.starGeometry = new THREE.SphereGeometry(1, 24, 24);
+      this.planetGeometry = new THREE.SphereGeometry(1, 20, 20);
+      this.moonGeometry = new THREE.SphereGeometry(1, 12, 12);
+
+      this.systemStarMesh = new THREE.Mesh(
+        this.starGeometry,
+        new THREE.MeshBasicMaterial({
+          color: 0xfff0b4,
+        }),
+      );
+      this.overviewGroup.add(this.systemStarMesh);
+
+      this.initDetailPlanet();
+
+      this.starfieldGeometry = new THREE.BufferGeometry();
+      this.starfield = new THREE.Points(
+        this.starfieldGeometry,
+        new THREE.PointsMaterial({
+          color: 0xf4f8ff,
+          size: 0.12,
+          sizeAttenuation: true,
+          transparent: true,
+          opacity: 0.9,
+        }),
+      );
+      this.scene.add(this.starfield);
+
+      this.meteorGroup = new THREE.Group();
+      this.scene.add(this.meteorGroup);
+
+      this.clock = new THREE.Clock();
+      this.ready = true;
+
+      this.setMode("system");
+      window.addEventListener("resize", () => this.resize());
+      this.renderer.domElement.addEventListener("pointerup", (event) => this.handlePointerUp(event));
+      this.animate();
+    } catch (error) {
+      this.ready = false;
+    }
+  }
+
+  initDetailPlanet() {
+    this.detailPlanetGroup = new THREE.Group();
+    this.detailGroup.add(this.detailPlanetGroup);
+    this.detailSatelliteGroup = new THREE.Group();
+    this.detailPlanetGroup.add(this.detailSatelliteGroup);
+
+    const sphereGeometry = new THREE.IcosahedronGeometry(1.45, 64);
+
+    this.detailUniforms = {
+      uTime: { value: 0 },
+      uSeed: { value: new THREE.Vector4(0.11, 0.35, 0.58, 0.82) },
+      uSurfaceScale: { value: 2.1 },
+      uMountainScale: { value: 0.06 },
+      uOceanLevel: { value: 0.48 },
+      uAtmosphereDensity: { value: 0.6 },
+      uDryness: { value: 0.4 },
+      uIceAmount: { value: 0.12 },
+      uBanding: { value: 0.2 },
+      uStorminess: { value: 0.2 },
+      uGasGiant: { value: 0 },
+      uRoughness: { value: 0.45 },
+      uLandLow: { value: new THREE.Color("#4d8f5f") },
+      uLandHigh: { value: new THREE.Color("#dfe8c8") },
+      uOceanDeep: { value: new THREE.Color("#12325e") },
+      uOceanShallow: { value: new THREE.Color("#37b5d8") },
+      uLightDir: { value: new THREE.Vector3(0.58, 0.24, 0.78).normalize() },
+    };
+
+    const planetMaterial = new THREE.ShaderMaterial({
+      uniforms: this.detailUniforms,
+      vertexShader: PLANET_VERTEX_SHADER,
+      fragmentShader: PLANET_FRAGMENT_SHADER,
+    });
+
+    this.detailPlanetGroup.add(new THREE.Mesh(sphereGeometry, planetMaterial));
+
+    this.detailCloudUniforms = {
+      uTime: { value: 0 },
+      uSeed: { value: new THREE.Vector4(0.17, 0.42, 0.76, 0.91) },
+      uCloudDensity: { value: 0.45 },
+      uStorminess: { value: 0.3 },
+      uAtmosphereDensity: { value: 0.6 },
+      uGasGiant: { value: 0 },
+    };
+
+    const cloudMaterial = new THREE.ShaderMaterial({
+      uniforms: this.detailCloudUniforms,
+      transparent: true,
+      depthWrite: false,
+      vertexShader: CLOUD_VERTEX_SHADER,
+      fragmentShader: CLOUD_FRAGMENT_SHADER,
+    });
+
+    this.detailCloudMesh = new THREE.Mesh(sphereGeometry, cloudMaterial);
+    this.detailPlanetGroup.add(this.detailCloudMesh);
+
+    this.detailAtmosphereMaterial = new THREE.ShaderMaterial({
+      transparent: true,
+      side: THREE.BackSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uColor: { value: new THREE.Color("#8bdcff") },
+        uLightDir: { value: new THREE.Vector3(0.58, 0.24, 0.78).normalize() },
+        uDensity: { value: 0.6 },
+      },
+      vertexShader: ATMOSPHERE_VERTEX_SHADER,
+      fragmentShader: ATMOSPHERE_FRAGMENT_SHADER,
+    });
+
+    this.detailPlanetGroup.add(new THREE.Mesh(sphereGeometry, this.detailAtmosphereMaterial));
+  }
+
+  clearDetailSatellites() {
+    this.detailMoonRecords = [];
+    this.detailRingMeshes = [];
+    while (this.detailSatelliteGroup.children.length) {
+      const child = this.detailSatelliteGroup.children[this.detailSatelliteGroup.children.length - 1];
+      this.detailSatelliteGroup.remove(child);
+    }
+  }
+
+  isReady() {
+    return this.ready;
+  }
+
+  applySystem(system) {
+    if (!this.ready) {
+      return;
+    }
+
+    this.system = system;
+    this.selectedPlanetIndex = system.occupiedPlanetIndex;
+    this.scene.background = new THREE.Color(SYSTEM_BACKGROUND_COLOR);
+    this.renderer.setClearColor(SYSTEM_BACKGROUND_COLOR, 1);
+    this.clearOverviewBodies();
+    this.buildStarfield(system.inputSeed);
+    this.buildMeteors(system.inputSeed);
+    this.buildOverviewBodies(system);
+  }
+
+  setSelectedPlanet(index) {
+    this.selectedPlanetIndex = index;
+    this.updateOverviewSelectionState();
+  }
+
+  setFocusPlanet(system, planet) {
+    if (!this.ready || !planet) {
+      return;
+    }
+
+    this.focusPlanet = planet;
+    const starColor = new THREE.Color(system.star.lightColor);
+    this.sunLight.color.copy(starColor);
+    this.systemStarMesh.material.color.copy(starColor);
+    if (this.detailStarGlow) {
+      this.detailStarGlow.material.color.copy(starColor);
+    }
+
+    const seedRand = createPRNG(`${system.inputSeed}:${planet.name}:${hashSeed(planet.name)}`);
+    const profile = planet.visuals;
+
+    this.detailUniforms.uSeed.value.set(seedRand(), seedRand(), seedRand(), seedRand());
+    this.detailUniforms.uSurfaceScale.value = profile.surfaceScale;
+    this.detailUniforms.uMountainScale.value = profile.mountainScale;
+    this.detailUniforms.uOceanLevel.value = profile.oceanLevel;
+    this.detailUniforms.uAtmosphereDensity.value = profile.atmosphereDensity;
+    this.detailUniforms.uDryness.value = profile.dryness;
+    this.detailUniforms.uIceAmount.value = profile.iceAmount;
+    this.detailUniforms.uBanding.value = profile.banding;
+    this.detailUniforms.uStorminess.value = profile.storminess;
+    this.detailUniforms.uGasGiant.value = profile.gasGiant;
+    this.detailUniforms.uRoughness.value = profile.roughness;
+    this.detailUniforms.uLandLow.value.set(profile.colors.landLow);
+    this.detailUniforms.uLandHigh.value.set(profile.colors.landHigh);
+    this.detailUniforms.uOceanDeep.value.set(profile.colors.oceanDeep);
+    this.detailUniforms.uOceanShallow.value.set(profile.colors.oceanShallow);
+    this.detailAtmosphereMaterial.uniforms.uColor.value.set(profile.colors.atmosphere);
+    this.detailAtmosphereMaterial.uniforms.uDensity.value = profile.atmosphereDensity;
+    this.detailAtmosphereMaterial.uniforms.uLightDir.value.copy(this.sunLight.position).normalize();
+    this.detailUniforms.uLightDir.value.copy(this.sunLight.position).normalize();
+
+    this.detailCloudUniforms.uSeed.value.set(seedRand(), seedRand(), seedRand(), seedRand());
+    this.detailCloudUniforms.uCloudDensity.value = profile.cloudDensity;
+    this.detailCloudUniforms.uStorminess.value = profile.storminess;
+    this.detailCloudUniforms.uAtmosphereDensity.value = profile.atmosphereDensity;
+    this.detailCloudUniforms.uGasGiant.value = profile.gasGiant;
+    this.detailBackgroundColor = new THREE.Color(profile.theme.backgroundBottom);
+    if (this.mode === "planet") {
+      this.scene.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+    }
+    this.scene.fog.color = new THREE.Color(profile.theme.backgroundBottom);
+    this.detailPlanetGroup.rotation.z = THREE.MathUtils.degToRad(planet.axialTiltDeg ?? 0);
+    this.rebuildDetailSatellites(system, planet);
+  }
+
+  rebuildDetailSatellites(system, planet) {
+    this.clearDetailSatellites();
+
+    if (planet.ring) {
+      const ringTexture = createStripedRingTexture(`detail:${system.inputSeed}:${planet.name}`);
+      const outerRadius = 1.92 + planet.ring.outerFactor * 0.18;
+      const innerRadius = Math.max(1.56, outerRadius - 0.32);
+
+      const ringMesh = new THREE.Mesh(
+        new THREE.RingGeometry(innerRadius, outerRadius, 160),
+        new THREE.MeshBasicMaterial({
+          map: ringTexture,
+          color: new THREE.Color(planet.ring.color),
+          transparent: true,
+          opacity: Math.min(0.88, planet.ring.opacity + 0.24),
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      );
+      ringMesh.rotation.x = Math.PI / 2;
+      ringMesh.rotation.z = THREE.MathUtils.degToRad(planet.ring.tiltDeg ?? 0);
+      this.detailSatelliteGroup.add(ringMesh);
+
+      const glowMesh = new THREE.Mesh(
+        new THREE.RingGeometry(innerRadius * 0.96, outerRadius * 1.04, 160),
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(planet.ring.color).offsetHSL(0.02, 0.08, 0.12),
+          transparent: true,
+          opacity: 0.18,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      );
+      glowMesh.rotation.copy(ringMesh.rotation);
+      this.detailSatelliteGroup.add(glowMesh);
+      this.detailRingMeshes.push(ringMesh, glowMesh);
+    }
+
+    const detailMoonCount = planet.moons.length;
+    for (let index = 0; index < detailMoonCount; index += 1) {
+      const moon = planet.moons[index];
+      const orbitRadius = detailMoonOrbitRadius(planet, moon, index, detailMoonCount);
+      const moonRadius = detailMoonRadius(planet, moon, detailMoonCount);
+      if (shouldRenderDetailMoonOrbit(index, detailMoonCount)) {
+        const orbitLine = createOrbitLine(orbitRadius, moon.eccentricity, moon, new THREE.Color("#5e6c80"), 0.12);
+        this.detailSatelliteGroup.add(orbitLine);
+      }
+
+      const moonAnchor = new THREE.Group();
+      this.detailSatelliteGroup.add(moonAnchor);
+      const moonMesh = new THREE.Mesh(
+        this.moonGeometry,
+        new THREE.MeshLambertMaterial({
+          color: new THREE.Color(moon.color),
+          emissive: new THREE.Color(moon.color),
+          emissiveIntensity: planet.kind.includes("giant") ? 0.01 : 0.018,
+        }),
+      );
+      moonMesh.scale.setScalar(moonRadius);
+      moonAnchor.add(moonMesh);
+
+      this.detailMoonRecords.push({
+        anchor: moonAnchor,
+        mesh: moonMesh,
+        semiMajorAxis: orbitRadius,
+        eccentricity: moon.eccentricity,
+        displayPeriodSeconds: Math.max(5, moonDisplayPeriodSeconds(moon.orbitalPeriodDays) * 0.6),
+        phase: moon.phase,
+        elements: moon,
+      });
+    }
+  }
+
+  setMode(mode) {
+    if (!this.ready) {
+      return;
+    }
+
+    this.mode = mode;
+    const isSystem = mode === "system";
+    this.overviewGroup.visible = isSystem;
+    this.detailGroup.visible = !isSystem;
+    this.starfield.visible = true;
+    this.meteorGroup.visible = isSystem;
+    this.controls.enabled = true;
+
+    if (isSystem) {
+      this.scene.background = new THREE.Color(SYSTEM_BACKGROUND_COLOR);
+      this.renderer.setClearColor(SYSTEM_BACKGROUND_COLOR, 1);
+      this.camera.position.set(0, 24, 32);
+      this.controls.target.set(0, 0, 0);
+      this.controls.minDistance = 12;
+      this.controls.maxDistance = 120;
+      this.controls.minPolarAngle = Math.PI * 0.14;
+      this.controls.maxPolarAngle = Math.PI * 0.48;
+    } else {
+      this.scene.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+      this.camera.position.set(0, 1.1, 5.6);
+      this.controls.target.set(0, 0, 0);
+      this.controls.minDistance = 2.4;
+      this.controls.maxDistance = 12;
+      this.controls.minPolarAngle = 0.4;
+      this.controls.maxPolarAngle = Math.PI - 0.3;
+    }
+
+    this.controls.update();
+  }
+
+  clearOverviewBodies() {
+    this.bodyRecords = [];
+
+    while (this.overviewGroup.children.length > 1) {
+      const child = this.overviewGroup.children[this.overviewGroup.children.length - 1];
+      this.overviewGroup.remove(child);
+    }
+  }
+
+  clearMeteors() {
+    this.meteorRecords = [];
+    while (this.meteorGroup.children.length) {
+      const child = this.meteorGroup.children[this.meteorGroup.children.length - 1];
+      this.meteorGroup.remove(child);
+    }
+  }
+
+  buildMeteors(seed) {
+    this.clearMeteors();
+    const rand = createPRNG(`meteors:${seed}`);
+    const meteorCount = 4 + Math.floor(rand() * 6);
+
+    for (let index = 0; index < meteorCount; index += 1) {
+      const trailLength = 0.9 + rand() * 2.4;
+      const geometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(-trailLength, 0, 0)]);
+      const color = new THREE.Color().setHSL(0.08 + rand() * 0.12, 0.85, 0.72);
+      const material = new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const line = new THREE.Line(geometry, material);
+      const anchor = new THREE.Group();
+      anchor.add(line);
+      this.meteorGroup.add(anchor);
+
+      const radius = 72 + rand() * 68;
+      const start = randomSphericalPoint(rand, radius);
+      const tangent = new THREE.Vector3(-start.z, rand() * 18 - 9, start.x).normalize();
+      const distance = 16 + rand() * 28;
+      anchor.quaternion.setFromUnitVectors(new THREE.Vector3(-1, 0, 0), tangent.clone().normalize());
+
+      this.meteorRecords.push({
+        anchor,
+        line,
+        start,
+        direction: tangent,
+        distance,
+        duration: 3.8 + rand() * 7.4,
+        delay: rand() * 8,
+        flicker: rand() * TAU,
+      });
+    }
+  }
+
+  buildOverviewBodies(system) {
+    const starColor = new THREE.Color(system.star.lightColor);
+    this.systemStarMesh.material.color.copy(starColor);
+    this.systemStarMesh.scale.setScalar(0.78 + Math.sqrt(system.star.luminosity) * 0.34);
+    this.sunLight.intensity = 1.2 + system.star.luminosity * 0.35;
+
+    const occupiedIndex = system.occupiedPlanetIndex;
+
+    system.planets.forEach((planet, index) => {
+      const semiMajorAxis = orbitToSceneSemiMajorAxis(planet.orbitAU);
+      const previousOrbit = index > 0 ? orbitToSceneSemiMajorAxis(system.planets[index - 1].orbitAU) : 0;
+      const nextOrbit = index < system.planets.length - 1 ? orbitToSceneSemiMajorAxis(system.planets[index + 1].orbitAU) : semiMajorAxis + 10;
+      const availableLane = Math.min(semiMajorAxis - previousOrbit, nextOrbit - semiMajorAxis);
+      const planetRadius = planetToSceneRadius(planet);
+      const overviewTexture = createOverviewPlanetTexture(system.inputSeed, planet);
+      const isOccupiedPlanet = index === occupiedIndex;
+      const isSelectedPlanet = index === this.selectedPlanetIndex;
+      const baseOrbitOpacity = overviewOrbitOpacity(planet, isOccupiedPlanet);
+      const orbitLine = createOrbitLine(
+        semiMajorAxis,
+        planet.eccentricity,
+        planet,
+        isOccupiedPlanet ? starColor : new THREE.Color("#6f8297"),
+        baseOrbitOpacity,
+      );
+      orbitLine.visible = true;
+      this.overviewGroup.add(orbitLine);
+
+      const planetAnchor = new THREE.Group();
+      this.overviewGroup.add(planetAnchor);
+      const planetVisualGroup = new THREE.Group();
+      planetVisualGroup.rotation.z = THREE.MathUtils.degToRad(planet.axialTiltDeg ?? 0);
+      planetAnchor.add(planetVisualGroup);
+      const satellitePlaneGroup = new THREE.Group();
+      satellitePlaneGroup.rotation.z = THREE.MathUtils.degToRad(planet.axialTiltDeg ?? 0);
+      planetAnchor.add(satellitePlaneGroup);
+      const overviewUniforms = {
+        uTime: { value: 0 },
+        uSeed: { value: new THREE.Vector4(0.11, 0.35, 0.58, 0.82) },
+        uSurfaceScale: { value: planet.visuals.surfaceScale },
+        uMountainScale: { value: planet.visuals.mountainScale },
+        uOceanLevel: { value: planet.visuals.oceanLevel },
+        uAtmosphereDensity: { value: planet.visuals.atmosphereDensity * (planet.kind.includes("giant") ? 0.34 : 0.18) },
+        uDryness: { value: planet.visuals.dryness },
+        uIceAmount: { value: planet.visuals.iceAmount },
+        uBanding: { value: planet.visuals.banding },
+        uStorminess: { value: planet.visuals.storminess * 0.72 },
+        uGasGiant: { value: planet.visuals.gasGiant },
+        uRoughness: { value: planet.visuals.roughness },
+        uLandLow: { value: new THREE.Color(planet.visuals.colors.landLow) },
+        uLandHigh: { value: new THREE.Color(planet.visuals.colors.landHigh) },
+        uOceanDeep: { value: new THREE.Color(planet.visuals.colors.oceanDeep) },
+        uOceanShallow: { value: new THREE.Color(planet.visuals.colors.oceanShallow) },
+        uLightDir: { value: this.sunLight.position.clone().normalize() },
+      };
+
+      const seedRand = createPRNG(`${system.inputSeed}:${planet.name}:${hashSeed(planet.name)}`);
+      overviewUniforms.uSeed.value.set(seedRand(), seedRand(), seedRand(), seedRand());
+
+      const planetMesh = new THREE.Mesh(
+        this.planetGeometry,
+        new THREE.MeshLambertMaterial({
+          map: overviewTexture,
+          color: new THREE.Color("#ffffff"),
+          emissive: new THREE.Color(planet.visuals.colors.landLow),
+          emissiveIntensity: planet.kind.includes("giant") ? 0.015 : 0,
+        }),
+      );
+      planetMesh.scale.setScalar(planetRadius);
+      planetVisualGroup.add(planetMesh);
+
+      const cloudUniforms = { uTime: { value: 0 } };
+      const cloudMesh = new THREE.Object3D();
+      cloudMesh.visible = false;
+      planetVisualGroup.add(cloudMesh);
+
+      const showOverviewAtmosphere = planet.kind.includes("giant") || (planetRadius > 0.19 && planet.visuals.atmosphereDensity > 0.32);
+      if (showOverviewAtmosphere) {
+        const atmosphereMesh = new THREE.Mesh(
+          this.planetGeometry,
+          new THREE.ShaderMaterial({
+            transparent: true,
+            side: THREE.BackSide,
+            depthWrite: false,
+            blending: THREE.NormalBlending,
+            uniforms: {
+              uColor: { value: new THREE.Color(planet.visuals.colors.atmosphere) },
+              uLightDir: { value: this.sunLight.position.clone().normalize() },
+              uDensity: { value: planet.visuals.atmosphereDensity * (planet.kind.includes("giant") ? 0.1 : 0.03) },
+            },
+            vertexShader: ATMOSPHERE_VERTEX_SHADER,
+            fragmentShader: ATMOSPHERE_FRAGMENT_SHADER,
+          }),
+        );
+        atmosphereMesh.scale.setScalar(planetRadius * 1.024);
+        planetVisualGroup.add(atmosphereMesh);
+      }
+
+      if (planet.ring) {
+        const ringOuterRadius = Math.min(planetRadius * planet.ring.outerFactor, availableLane * 0.22);
+        const ringInnerRadius = Math.min(planetRadius * planet.ring.innerFactor, ringOuterRadius * 0.84);
+        const ringGeometry = new THREE.RingGeometry(ringInnerRadius, ringOuterRadius, 64);
+        const ringTexture = createStripedRingTexture(`${system.inputSeed}:${planet.name}`);
+        const ringMaterial = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(planet.ring.color),
+          map: ringTexture,
+          transparent: true,
+          opacity: planet.ring.opacity,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const ringMesh = new THREE.Mesh(ringGeometry, ringMaterial);
+        ringMesh.rotation.x = Math.PI / 2;
+        ringMesh.rotation.z = THREE.MathUtils.degToRad(planet.ring.tiltDeg ?? 0);
+        satellitePlaneGroup.add(ringMesh);
+      }
+
+      const labelStates = {
+        normal: createPlanetLabelTexture(planet.name, {}),
+        home: createPlanetLabelTexture(planet.name, { isHome: true }),
+        selected: createPlanetLabelTexture(planet.name, { isSelected: true }),
+        homeSelected: createPlanetLabelTexture(planet.name, { isHome: true, isSelected: true }),
+      };
+      const initialLabel = index === occupiedIndex ? labelStates.homeSelected : index === this.selectedPlanetIndex ? labelStates.selected : labelStates.normal;
+      const labelMaterial = new THREE.SpriteMaterial({
+        map: initialLabel.texture,
+        transparent: true,
+        depthWrite: false,
+        depthTest: false,
+      });
+      const labelSprite = new THREE.Sprite(labelMaterial);
+      const labelHeight = planetRadius * 2.2;
+      const labelWidth = labelHeight * initialLabel.aspect;
+      const labelSide = index % 2 === 0 ? 1 : -1;
+      const labelOffset = new THREE.Vector3(
+        labelSide * planetRadius * (2.4 + (index % 3) * 0.34),
+        planetRadius * (2.35 + (index % 3) * 0.22),
+        0,
+      );
+      labelSprite.position.copy(labelOffset);
+      labelSprite.scale.set(labelWidth, labelHeight, 1);
+      labelSprite.renderOrder = 20;
+      planetAnchor.add(labelSprite);
+
+      const leaderGeometry = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(labelSide * planetRadius * 0.55, planetRadius * 0.58, 0),
+        new THREE.Vector3(labelOffset.x * 0.92, labelOffset.y * 0.9, 0),
+      ]);
+      const leaderLine = new THREE.Line(
+        leaderGeometry,
+        new THREE.LineBasicMaterial({
+          color: index === occupiedIndex ? new THREE.Color("#e9fbff") : new THREE.Color("#88a4bd"),
+          transparent: true,
+          opacity: index === occupiedIndex ? 0.92 : 0.52,
+          depthWrite: false,
+        }),
+      );
+      leaderLine.renderOrder = 19;
+      planetAnchor.add(leaderLine);
+      labelSprite.userData.planetIndex = index;
+      planetMesh.userData.planetIndex = index;
+
+      const moonRecords = [];
+      planet.moons.slice(0, overviewMoonRenderLimit(planet)).forEach((moon, moonIndex) => {
+        const moonRadius = moonToSceneRadius(moon);
+        const moonOrbitRadius = clampMoonOrbitRadius(
+          moonOrbitToSceneRadius(planetRadius, moon.orbitRadiusPlanetRadii),
+          planetRadius,
+          moonRadius,
+          availableLane,
+        );
+        const moonOrbitLine = createOrbitLine(moonOrbitRadius, moon.eccentricity, moon, new THREE.Color("#607083"), 0.06);
+        satellitePlaneGroup.add(moonOrbitLine);
+
+        const moonAnchor = new THREE.Group();
+        satellitePlaneGroup.add(moonAnchor);
+
+        const moonMesh = new THREE.Mesh(
+          this.moonGeometry,
+          new THREE.MeshLambertMaterial({
+            color: new THREE.Color(moon.color),
+          }),
+        );
+        moonMesh.scale.setScalar(moonRadius);
+        moonAnchor.add(moonMesh);
+
+        moonRecords.push({
+          anchor: moonAnchor,
+          mesh: moonMesh,
+          semiMajorAxis: moonOrbitRadius,
+          eccentricity: moon.eccentricity,
+          displayPeriodSeconds: moonDisplayPeriodSeconds(moon.orbitalPeriodDays),
+          phase: moon.phase + moonIndex * 0.07,
+          elements: moon,
+        });
+      });
+
+      this.bodyRecords.push({
+        anchor: planetAnchor,
+        orbitLine,
+        baseOrbitOpacity,
+        planetVisualGroup,
+        satellitePlaneGroup,
+        planetMesh,
+        overviewUniforms,
+        cloudUniforms,
+        cloudMesh,
+        labelSprite,
+        leaderLine,
+        labelOffset,
+        labelBaseHeight: labelHeight,
+        labelStates,
+        planetIndex: index,
+        semiMajorAxis,
+        eccentricity: planet.eccentricity,
+        elements: planet,
+        displayPeriodSeconds: planetDisplayPeriodSeconds(planet.orbitalPeriodYears),
+        orbitPhase: planet.orbitPhase ?? 0,
+        moonRecords,
+        axialSpeed: planet.kind.includes("giant") ? 0.005 : 0.0034,
+      });
+    });
+
+    this.updateOverviewSelectionState();
+  }
+
+  updateOverviewSelectionState() {
+    this.bodyRecords.forEach((record) => {
+      const isHome = this.system && record.planetIndex === this.system.occupiedPlanetIndex;
+      const isSelected = record.planetIndex === this.selectedPlanetIndex;
+      const planet = this.system.planets[record.planetIndex];
+      const labelState = isHome && isSelected ? record.labelStates.homeSelected : isHome ? record.labelStates.home : isSelected ? record.labelStates.selected : record.labelStates.normal;
+      record.labelSprite.material.map = labelState.texture;
+      record.labelSprite.material.needsUpdate = true;
+      const labelHeight = planetToSceneRadius(planet) * (isHome ? 2.45 : isSelected ? 2.3 : 2.2);
+      const labelWidth = labelHeight * labelState.aspect;
+      record.labelSprite.scale.set(labelWidth, labelHeight, 1);
+      record.labelSprite.material.opacity = isHome ? 1 : isSelected ? 0.96 : 0.78;
+      const offsetScale = isHome ? 1.08 : isSelected ? 1.03 : 1;
+      record.labelOffsetScale = offsetScale;
+      record.labelSprite.position.copy(record.labelOffset).multiplyScalar(offsetScale);
+      record.orbitLine.visible = true;
+      record.orbitLine.material.opacity = isHome ? 0.3 : isSelected ? Math.max(0.18, record.baseOrbitOpacity) : record.baseOrbitOpacity;
+      record.orbitLine.material.color.set(isHome ? this.system.star.lightColor : isSelected ? "#8bdcff" : "#6f8297");
+      record.leaderLine.material.opacity = isHome ? 0.96 : isSelected ? 0.74 : 0.52;
+      record.leaderLine.material.color.set(isHome ? "#e9fbff" : isSelected ? "#8bdcff" : "#88a4bd");
+      const planetRadius = planetToSceneRadius(planet);
+      const labelSide = Math.sign(record.labelOffset.x) || 1;
+      record.leaderLine.geometry.setFromPoints([
+        new THREE.Vector3(labelSide * planetRadius * 0.55, planetRadius * 0.58, 0),
+        new THREE.Vector3(record.labelOffset.x * 0.92 * offsetScale, record.labelOffset.y * 0.9 * offsetScale, 0),
+      ]);
+    });
+  }
+
+  updateOverviewLabelLayout() {
+    const placed = [];
+    this.bodyRecords.forEach((record) => {
+      const offsetScale = record.labelOffsetScale ?? 1;
+      const baseLabelPosition = record.labelOffset.clone().multiplyScalar(offsetScale);
+      record.labelSprite.position.copy(baseLabelPosition);
+
+      const worldPosition = record.labelSprite.getWorldPosition(new THREE.Vector3()).project(this.camera);
+      const screenX = ((worldPosition.x + 1) * 0.5) * this.viewportElement.clientWidth;
+      const screenY = ((1 - worldPosition.y) * 0.5) * this.viewportElement.clientHeight;
+      let extraY = 0;
+      const maxExtraY = 1.1;
+
+      for (const previous of placed) {
+        const overlapsX = Math.abs(screenX - previous.x) < (record.labelSprite.scale.x + previous.width) * 16;
+        const overlapsY = Math.abs(screenY + extraY - previous.y) < 34;
+        if (overlapsX && overlapsY) {
+          extraY = Math.min(maxExtraY, extraY + 0.22);
+        }
+      }
+
+      record.labelSprite.position.set(baseLabelPosition.x, baseLabelPosition.y + extraY, baseLabelPosition.z);
+      const labelSide = Math.sign(record.labelOffset.x) || 1;
+      const planetRadius = planetToSceneRadius(this.system.planets[record.planetIndex]);
+      record.leaderLine.geometry.setFromPoints([
+        new THREE.Vector3(labelSide * planetRadius * 0.55, planetRadius * 0.58, 0),
+        new THREE.Vector3(record.labelSprite.position.x * 0.92, record.labelSprite.position.y * 0.9, 0),
+      ]);
+
+      placed.push({
+        x: screenX,
+        y: screenY + extraY * 100,
+        width: record.labelSprite.scale.x,
+      });
+    });
+  }
+
+  handlePointerUp(event) {
+    if (!this.ready || this.mode !== "system" || !this.onPlanetActivate) {
+      return;
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    const targets = this.bodyRecords.flatMap((record) => [record.labelSprite, record.planetMesh]);
+    const intersections = this.raycaster.intersectObjects(targets, false);
+    const picked = intersections.find((entry) => typeof entry.object.userData?.planetIndex === "number");
+    if (picked) {
+      this.onPlanetActivate(picked.object.userData.planetIndex);
+    }
+  }
+
+  buildStarfield(seed) {
+    const rand = createPRNG(`stars:${seed}`);
+    const starCount = 1800;
+    const positions = new Float32Array(starCount * 3);
+
+    for (let index = 0; index < starCount; index += 1) {
+      const radius = 60 + rand() * 120;
+      const theta = rand() * TAU;
+      const phi = Math.acos(2 * rand() - 1);
+      positions[index * 3] = radius * Math.sin(phi) * Math.cos(theta);
+      positions[index * 3 + 1] = radius * Math.cos(phi);
+      positions[index * 3 + 2] = radius * Math.sin(phi) * Math.sin(theta);
+    }
+
+    this.starfieldGeometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  }
+
+  resize() {
+    if (!this.ready) {
+      return;
+    }
+
+    const width = this.viewportElement.clientWidth;
+    const height = this.viewportElement.clientHeight;
+    if (!width || !height) {
+      return;
+    }
+
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+
+    if (this.onResize) {
+      this.onResize();
+    }
+  }
+
+  animate() {
+    if (!this.ready) {
+      return;
+    }
+
+    const elapsed = this.clock.getElapsedTime();
+
+    this.bodyRecords.forEach((record) => {
+      record.overviewUniforms.uTime.value = elapsed;
+      record.cloudUniforms.uTime.value = elapsed;
+      const orbitPosition = positionOnOrbit(
+        record.semiMajorAxis,
+        record.eccentricity,
+        record.orbitPhase + (elapsed / record.displayPeriodSeconds) * TAU,
+        record.elements,
+      );
+      record.anchor.position.copy(orbitPosition);
+      record.planetMesh.rotation.y += record.axialSpeed;
+      record.cloudMesh.rotation.y += record.axialSpeed * 0.72;
+
+      record.moonRecords.forEach((moon) => {
+        const moonPosition = positionOnOrbit(
+          moon.semiMajorAxis,
+          moon.eccentricity,
+          moon.phase + (elapsed / moon.displayPeriodSeconds) * TAU,
+          moon.elements,
+        );
+        moon.anchor.position.copy(moonPosition);
+        moon.mesh.rotation.y += 0.012;
+      });
+    });
+
+    if (this.mode === "system") {
+      this.updateOverviewLabelLayout();
+    }
+
+    this.meteorRecords.forEach((meteor) => {
+      const cycle = (elapsed + meteor.delay) / meteor.duration;
+      const phase = cycle - Math.floor(cycle);
+      const progress = phase;
+      meteor.anchor.position.copy(meteor.start).addScaledVector(meteor.direction, meteor.distance * progress);
+      meteor.line.material.opacity = Math.max(0, smoothPulse(progress) ** 3) * (0.34 + Math.sin(elapsed * 4 + meteor.flicker) * 0.08);
+    });
+
+    this.detailUniforms.uTime.value = elapsed;
+    this.detailCloudUniforms.uTime.value = elapsed;
+    this.detailPlanetGroup.rotation.y += 0.0018;
+    this.detailCloudMesh.rotation.y += 0.0012;
+    this.detailCloudMesh.rotation.x = Math.sin(elapsed * 0.08) * 0.04;
+    this.detailMoonRecords.forEach((moon) => {
+      const moonPosition = positionOnOrbit(
+        moon.semiMajorAxis,
+        moon.eccentricity,
+        moon.phase + (elapsed / moon.displayPeriodSeconds) * TAU,
+        moon.elements,
+      );
+      moon.anchor.position.copy(moonPosition);
+      moon.mesh.rotation.y += 0.01;
+    });
+    this.detailRingMeshes.forEach((ringMesh, index) => {
+      ringMesh.rotation.z += index % 2 === 0 ? 0.0007 : -0.00045;
+    });
+
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    requestAnimationFrame(() => this.animate());
+  }
+}
