@@ -35,6 +35,40 @@ function helpTerm(label, tooltip) {
   return `<span class="help-term" tabindex="0" data-tooltip="${escapeHtml(tooltip)}">${label}<span class="help-dot">?</span></span>`;
 }
 
+function planetFormLabel(planet) {
+  const env = planet.environment;
+
+  if (planet.kind === "gas-giant") {
+    return "气态巨行星";
+  }
+
+  if (planet.kind === "ice-giant") {
+    return "冰气巨行星";
+  }
+
+  if (planet.kind === "oceanic") {
+    return env.temperatureC < -8 ? "冰海固态星" : "液态海洋星";
+  }
+
+  if (planet.kind === "ice") {
+    return "冰壳固态星";
+  }
+
+  if (planet.kind === "inferno") {
+    return env.atmosphere >= 7 ? "高压浓气岩星" : "炽热固态星";
+  }
+
+  if (env.water >= 6.5 && env.temperatureC > -6 && env.temperatureC < 90) {
+    return "液海岩质星";
+  }
+
+  if (env.temperatureC < -60) {
+    return "冰冻固态星";
+  }
+
+  return "岩质固态星";
+}
+
 export class AppView {
   constructor(rootElement) {
     this.rootElement = rootElement;
@@ -47,6 +81,18 @@ export class AppView {
     this.applyButton = this.rootElement.querySelector("#apply-seed");
     this.randomButton = this.rootElement.querySelector("#random-seed");
     this.viewportElement = this.rootElement.querySelector("#viewport");
+    this.controlDeck = this.rootElement.querySelector(".control-deck");
+    this.startBriefing = this.rootElement.querySelector(".start-briefing");
+    this.astroEpoch = this.rootElement.querySelector("#astro-epoch");
+    this.astroStellarTime = this.rootElement.querySelector("#astro-stellar-time");
+    this.astroDetail = this.rootElement.querySelector("#astro-detail");
+    this.astroAnnotation = this.rootElement.querySelector("#astro-annotation");
+    this.gameStage = this.rootElement.querySelector("#game-stage");
+    this.gameTurn = this.rootElement.querySelector("#game-turn");
+    this.gameTarget = this.rootElement.querySelector("#game-target");
+    this.gameObjective = this.rootElement.querySelector("#game-objective");
+    this.gameOutcome = this.rootElement.querySelector("#game-outcome");
+    this.actionList = this.rootElement.querySelector("#action-list");
     this.systemCard = this.rootElement.querySelector("#system-card");
     this.planetCard = this.rootElement.querySelector("#planet-card");
     this.systemName = this.rootElement.querySelector("#system-name");
@@ -56,100 +102,169 @@ export class AppView {
     this.planetSummary = this.rootElement.querySelector("#planet-summary");
     this.planetFactors = this.rootElement.querySelector("#planet-factors");
     this.planetStats = this.rootElement.querySelector("#planet-stats");
+    this.drawerToggle = this.rootElement.querySelector("#drawer-toggle");
+    this.drawerToggleState = this.rootElement.querySelector(".drawer-toggle-state");
+    this.mobileMediaQuery = window.matchMedia("(max-width: 760px), ((max-height: 520px) and (orientation: landscape))");
+    this.setSessionStarted(false);
+    this.setPanelOpen(!this.mobileMediaQuery.matches);
   }
 
   template() {
     return `
       <main class="shell">
-        <section class="panel control-deck">
-          <div class="panel-noise"></div>
+        <section class="viewport-wrap">
+          <div id="viewport" class="viewport"></div>
 
-          <header class="hero">
-            <p class="eyebrow">STARFORGE // COMMAND DECK</p>
-            <div class="hero-title">
-              <span class="hero-line"></span>
-              <div>
-                <h1>星球意志终端</h1>
-                <p class="intro">
-                  输入种子，接管一套恒星系统，随机降生在其中一颗行星。左侧是控制台，右侧是观测屏与轨道沙盘。
-                </p>
+          <header class="hud-topbar">
+            <div class="hud-brand">
+              <p class="eyebrow">STARFORGE // COMMAND DECK</p>
+              <h1>星球意志终端</h1>
+            </div>
+            <div class="hud-seedbar">
+              <label class="field seed-inline">
+                <span>星系种子</span>
+                <div class="field-row">
+                  <input id="seed-input" type="text" value="0" maxlength="64" />
+                  <button id="apply-seed" type="button">载入星系</button>
+                  <button id="random-seed" class="secondary" type="button">随机</button>
+                </div>
+              </label>
+            </div>
+            <div class="hud-timebar">
+              <p class="eyebrow">Astronomical Time</p>
+              <div class="time-stack">
+                <strong id="astro-epoch">待机</strong>
+                <span id="astro-stellar-time">载入星系后锁定</span>
+              </div>
+              <div class="time-meta">
+                <span id="astro-detail">尚未开局</span>
+                <span id="astro-annotation">观测时刻不会按秒流逝</span>
               </div>
             </div>
           </header>
 
-          <section class="console-block seed-block">
-            <div class="section-head">
-              <p class="subtle">种子控制</p>
-              <span class="subtle">0 = 太阳系档案</span>
-            </div>
-
-            <label class="field">
-              <span>星系种子</span>
-              <div class="field-row">
-                <input id="seed-input" type="text" value="0" maxlength="64" />
-                <button id="apply-seed" type="button">载入星系</button>
+          <section class="start-briefing">
+            <div class="start-card">
+              <p class="eyebrow">Mission Brief</p>
+              <h2>输入星系种子，正式开局</h2>
+              <p class="start-copy">
+                输入 <strong>0</strong> 会进入太阳系模板。输入任意其他种子，会生成一套随机恒星、行星、卫星与母星分配。
+                一旦载入，种子会锁定，右上角会切换成天文时间。
+              </p>
+              <div class="start-notes">
+                <span>0 = 太阳系</span>
+                <span>其他 = 随机星系</span>
+                <span>载入后随机分配玩家母星</span>
               </div>
-              <small class="hint">任意字符串将生成随机单恒星星系，并随机指定玩家母星。</small>
-            </label>
-
-            <button id="random-seed" class="secondary" type="button">抽取新种子</button>
+            </div>
           </section>
 
-          <section class="mode-stack">
-            <section id="system-card" class="system-card mode-card">
-              <div class="system-head">
-                <div>
-                  <p class="subtle">系统全览</p>
-                  <h2 id="system-name">-</h2>
+          <section class="gameplay-hud">
+            <div class="gameplay-chip">
+              <span class="gameplay-label">阶段</span>
+              <strong id="game-stage">待命</strong>
+            </div>
+            <div class="gameplay-chip">
+              <span class="gameplay-label">回合</span>
+              <strong id="game-turn">-</strong>
+            </div>
+            <div class="gameplay-chip gameplay-chip-wide">
+              <span class="gameplay-label">母星目标</span>
+              <strong id="game-target">尚未开局</strong>
+            </div>
+            <div class="gameplay-chip gameplay-chip-objective">
+              <span class="gameplay-label">当前目标</span>
+              <strong id="game-objective">载入星系后开始推进。</strong>
+              <span id="game-outcome" class="gameplay-subtle">等待开局。</span>
+            </div>
+          </section>
+
+          <aside class="overlay-drawer">
+            <section class="panel control-deck">
+              <div class="panel-noise"></div>
+
+              <header class="hero">
+                <p class="eyebrow">SYSTEM INTEL</p>
+                <div class="hero-title">
+                  <span class="hero-line"></span>
+                  <div>
+                    <h2>观测面板</h2>
+                    <p class="intro">
+                      星系视图现在占满整个窗口。信息层以覆盖式 HUD 面板存在，可随时展开或收起。
+                    </p>
+                  </div>
                 </div>
-                <span id="system-mode" class="pill">-</span>
-              </div>
-              <dl id="system-meta" class="meta-grid"></dl>
+              </header>
+
+              <section class="mode-stack">
+                <section id="system-card" class="system-card mode-card">
+                  <div class="system-head">
+                    <div>
+                      <p class="subtle">系统全览</p>
+                      <h2 id="system-name">-</h2>
+                    </div>
+                    <span id="system-mode" class="pill">-</span>
+                  </div>
+                  <dl id="system-meta" class="meta-grid"></dl>
+                </section>
+
+                <section id="planet-card" class="planet-card mode-card">
+                  <div class="section-head">
+                    <p class="subtle">目标星球</p>
+                    <span class="subtle">单星沉浸视角</span>
+                  </div>
+                  <p id="planet-summary" class="planet-summary">-</p>
+                  <div id="planet-factors" class="factor-list"></div>
+                  <dl id="planet-stats" class="stats"></dl>
+                </section>
+              </section>
+
+              <section class="planet-pool console-block">
+                <div class="section-head">
+                  <p class="subtle">轨道列表</p>
+                  <span class="subtle">点击切换观察目标</span>
+                </div>
+                <div id="planet-list" class="planet-list"></div>
+              </section>
             </section>
+          </aside>
 
-            <section id="planet-card" class="planet-card mode-card">
-              <div class="section-head">
-                <p class="subtle">目标星球</p>
-                <span class="subtle">单星沉浸视角</span>
-              </div>
-              <p id="planet-summary" class="planet-summary">-</p>
-              <div id="planet-factors" class="factor-list"></div>
-              <dl id="planet-stats" class="stats"></dl>
-            </section>
-          </section>
+          <button id="drawer-toggle" class="drawer-toggle" type="button" aria-label="切换信息面板">
+            <span class="drawer-toggle-glyph" aria-hidden="true"></span>
+            <span class="drawer-toggle-copy">
+              <span class="drawer-toggle-title">情报面板</span>
+              <span class="drawer-toggle-state">收起</span>
+            </span>
+          </button>
 
-          <section class="planet-pool console-block">
-            <div class="section-head">
-              <p class="subtle">轨道列表</p>
-              <span class="subtle">点击切换观察目标</span>
-            </div>
-            <div id="planet-list" class="planet-list"></div>
-          </section>
-        </section>
-
-        <section class="viewport-wrap">
-          <div class="viewport-frame"></div>
           <div class="viewport-copy">
             <span>左键拖拽 / 旋转视角</span>
             <span>滚轮 / 缩放镜头</span>
-            <span>点击标牌 / 切换行星</span>
+            <span>点击行星 / 切换观察</span>
             <span>系统全览 / 单星沉浸</span>
           </div>
           <div class="viewport-corners">
             <span></span><span></span><span></span><span></span>
           </div>
-          <div id="viewport" class="viewport"></div>
           <div class="viewport-status">
             <span>ORBITS ONLINE</span>
             <span>RINGS ONLINE</span>
             <span>SATELLITES ONLINE</span>
           </div>
+
+          <section class="action-dock">
+            <header class="action-head">
+              <p class="eyebrow">Planetary Actions</p>
+              <span>每回合选择一项影响玩家母星</span>
+            </header>
+            <div id="action-list" class="action-list"></div>
+          </section>
         </section>
       </main>
     `;
   }
 
-  bindEvents({ onSubmitSeed, onRandomSeed, onSelectMode, onSelectPlanet }) {
+  bindEvents({ onSubmitSeed, onRandomSeed, onSelectMode, onSelectPlanet, onSelectAction }) {
     this.applyButton.addEventListener("click", () => onSubmitSeed(this.seedInput.value));
     this.randomButton.addEventListener("click", () => onRandomSeed());
     this.seedInput.addEventListener("keydown", (event) => {
@@ -168,6 +283,16 @@ export class AppView {
 
       onSelectPlanet(Number(item.dataset.planetIndex));
     });
+    this.actionList.addEventListener("click", (event) => {
+      const action = event.target.closest("[data-action-id]");
+      if (!action) {
+        return;
+      }
+
+      onSelectAction(action.dataset.actionId);
+    });
+    this.drawerToggle.addEventListener("click", () => this.togglePanel());
+    this.startBriefing?.addEventListener("click", () => this.seedInput.focus());
 
     const showTooltip = (target, clientX, clientY) => {
       const tooltip = target?.dataset?.tooltip;
@@ -223,8 +348,66 @@ export class AppView {
     return this.viewportElement;
   }
 
+  setPanelOpen(open) {
+    const panelOpen = Boolean(open);
+    this.rootElement.dataset.panelOpen = panelOpen ? "true" : "false";
+    this.drawerToggle?.setAttribute("aria-pressed", String(panelOpen));
+    if (this.drawerToggleState) {
+      this.drawerToggleState.textContent = panelOpen ? "收起" : "展开";
+    }
+    if (panelOpen && this.controlDeck) {
+      requestAnimationFrame(() => {
+        this.controlDeck.scrollTop = 0;
+      });
+    }
+  }
+
+  togglePanel() {
+    this.setPanelOpen(this.rootElement.dataset.panelOpen !== "true");
+  }
+
   setSeedValue(seed) {
     this.seedInput.value = seed;
+  }
+
+  setSessionStarted(started) {
+    this.rootElement.dataset.started = started ? "true" : "false";
+  }
+
+  renderAstronomicalClock(clock) {
+    this.astroEpoch.textContent = clock.epoch;
+    this.astroStellarTime.textContent = clock.stellarTime;
+    this.astroDetail.textContent = clock.detail;
+    this.astroAnnotation.textContent = clock.annotation;
+  }
+
+  renderGameplay(gameplayState) {
+    if (!gameplayState) {
+      this.gameStage.textContent = "待命";
+      this.gameTurn.textContent = "-";
+      this.gameTarget.textContent = "尚未开局";
+      this.gameObjective.textContent = "载入星系后开始推进。";
+      this.gameOutcome.textContent = "等待开局。";
+      this.actionList.innerHTML = "";
+      return;
+    }
+
+    this.gameStage.textContent = gameplayState.stageLabel;
+    this.gameTurn.textContent = `第 ${gameplayState.turn} 回合`;
+    this.gameTarget.textContent = gameplayState.targetPlanetName;
+    this.gameObjective.textContent = gameplayState.objectiveLabel;
+    this.gameOutcome.textContent = gameplayState.lastOutcome;
+    this.actionList.innerHTML = gameplayState.actions
+      .map(
+        (action) => `
+          <button class="action-card" type="button" data-action-id="${action.id}">
+            <strong>${action.title}</strong>
+            <span class="action-flavor">${action.flavor}</span>
+            <span class="action-effects">${action.effectsPreview.join(" · ")}</span>
+          </button>
+        `,
+      )
+      .join("");
   }
 
   syncViewportHeight() {
@@ -297,12 +480,17 @@ export class AppView {
       .join("");
   }
 
-  renderPlanet(system, planet, isOccupiedPlanet) {
+  renderPlanet(system, planet, isOccupiedPlanet, gameplayState = null) {
     const env = planet.environment;
+    const formLabel = planetFormLabel(planet);
+    const gameplaySuffix =
+      gameplayState && isOccupiedPlanet
+        ? ` 当前阶段为${gameplayState.stageLabel}，回合推进到第 ${gameplayState.turn} 回合，目标是${gameplayState.objectiveLabel}。`
+        : "";
 
     this.planetSummary.textContent = isOccupiedPlanet
-      ? `玩家本局出生在 ${planet.name}。它是一颗 ${planet.typeLabel}，当前呈现 ${planet.visuals.descriptor}。虽然你只会落在这一颗星球上，但它的环境仍然受整套 ${system.name} 引力结构支配。`
-      : `当前正在观察 ${planet.name}。它是一颗 ${planet.typeLabel}，当前呈现 ${planet.visuals.descriptor}。你不能在这里开局，但它仍然完整参与 ${system.name} 的轨道与引力系统。`;
+      ? `玩家本局出生在 ${planet.name}。它是一颗 ${planet.typeLabel}，形态属于${formLabel}，当前呈现 ${planet.visuals.descriptor}。虽然你只会落在这一颗星球上，但它的环境仍然受整套 ${system.name} 引力结构支配。${gameplaySuffix}`
+      : `当前正在观察 ${planet.name}。它是一颗 ${planet.typeLabel}，形态属于${formLabel}，当前呈现 ${planet.visuals.descriptor}。你不能在这里开局，但它仍然完整参与 ${system.name} 的轨道与引力系统。`;
 
     this.planetFactors.innerHTML = `
       <span class="factor">${helpTerm(`恒星辐照 ${env.stellarFlux}x`, "相对地球所受恒星能量的倍数。越高越热，越低越冷，也会影响液态水和气候。")}</span>
@@ -313,9 +501,12 @@ export class AppView {
       <span class="factor">${planet.moonCount} 颗卫星</span>
       <span class="factor">${yesNo(planet.ring, "存在星环", "无星环")}</span>
       <span class="factor">${env.lifeLabel}</span>
+      ${gameplayState && isOccupiedPlanet ? `<span class="factor factor-accent">阶段 ${gameplayState.stageLabel}</span>` : ""}
+      ${gameplayState && isOccupiedPlanet ? `<span class="factor factor-accent">回合 ${gameplayState.turn}</span>` : ""}
     `;
 
     this.planetStats.innerHTML = `
+      <div><dt>${helpTerm("星球形态", "对这颗星球当前主导物质状态的概括性描述，例如气态巨行星、液态海洋星、冰壳固态星或岩质固态星。它不是严格科学分类，而是面向玩法和观察体验的读取。")}</dt><dd>${formLabel}</dd></div>
       <div><dt>气候带</dt><dd>${env.climateLabel}</dd></div>
       <div><dt>${helpTerm("轨道距离", "行星与恒星的平均距离。距离越远通常越冷，但也会和恒星光度一起决定实际环境。")}</dt><dd>${planet.orbitAU} ${helpTerm("AU", "天文单位。1 AU 约等于地球到太阳的平均距离。")}</dd></div>
       <div><dt>${helpTerm("表观温度", "综合温室效应、潮汐加热和轨道条件后的估算温度。它更接近你在地表会遇到的整体环境。")}</dt><dd>${formatSigned(env.temperatureC, "°C")}</dd></div>
@@ -330,6 +521,7 @@ export class AppView {
       <div><dt>星环</dt><dd>${yesNo(planet.ring, "存在", "无")}</dd></div>
       <div><dt>${helpTerm("公转周期", "绕恒星一周所需时间。周期越长，季节与长期气候节律也会更慢。")}</dt><dd>${planet.orbitalPeriodYears} 年</dd></div>
       <div><dt>${helpTerm("轨道偏心率", "轨道椭圆程度。越接近 0 越圆，越高代表远日点与近日点温差更明显。")}</dt><dd>${planet.eccentricity}</dd></div>
+      ${gameplayState && isOccupiedPlanet ? `<div><dt>当前目标</dt><dd>${gameplayState.objectiveLabel}</dd></div>` : ""}
     `;
   }
 

@@ -1,5 +1,7 @@
 import { randomSeedString } from "../core/random.js";
 import { createStarSystem } from "../domain/system/createStarSystem.js";
+import { createAstronomicalClockState, formatAstronomicalClock } from "../domain/system/astronomicalClock.js";
+import { applyGameplayAction, createGameplayPlanetSnapshot, createGameplayState } from "../domain/gameplay/gameplayState.js";
 
 export class AppController {
   constructor({ view, renderer }) {
@@ -8,6 +10,10 @@ export class AppController {
     this.system = null;
     this.mode = "system";
     this.selectedPlanetIndex = 0;
+    this.clockState = null;
+    this.clockStartTime = 0;
+    this.clockFrame = 0;
+    this.gameplayState = null;
   }
 
   start() {
@@ -16,12 +22,20 @@ export class AppController {
       onRandomSeed: () => this.applySeed(randomSeedString()),
       onSelectMode: (mode) => this.setMode(mode),
       onSelectPlanet: (index) => this.selectPlanet(index),
+      onSelectAction: (actionId) => this.applyAction(actionId),
     });
 
     this.renderer.onResize = () => this.view.syncViewportHeight();
     this.renderer.onPlanetActivate = (index) => this.selectPlanet(index);
     this.view.syncViewportHeight();
-    this.applySeed("0");
+    this.view.setSessionStarted(false);
+    this.view.renderAstronomicalClock({
+      epoch: "待机",
+      stellarTime: "载入星系后开始计时",
+      detail: "输入 0 进入太阳系，或输入任意种子生成随机星系",
+      annotation: "载入后种子锁定，天文时间按当前观察星球快速流逝",
+    });
+    this.view.renderGameplay(null);
   }
 
   applySeed(seedInput) {
@@ -29,13 +43,17 @@ export class AppController {
     this.system = createStarSystem(normalizedSeed);
     this.mode = "system";
     this.selectedPlanetIndex = this.system.occupiedPlanetIndex;
-    const selectedPlanet = this.system.planets[this.selectedPlanetIndex];
+    this.gameplayState = createGameplayState(this.system);
+    const selectedPlanet = createGameplayPlanetSnapshot(this.system.planets[this.selectedPlanetIndex], this.gameplayState);
 
+    this.view.setSessionStarted(true);
     this.view.setSeedValue(this.system.inputSeed);
     this.view.renderSystem(this.system, this.mode, this.selectedPlanetIndex);
-    this.view.renderPlanet(this.system, selectedPlanet, this.selectedPlanetIndex === this.system.occupiedPlanetIndex);
+    this.view.renderPlanet(this.system, selectedPlanet, this.selectedPlanetIndex === this.system.occupiedPlanetIndex, this.gameplayState);
+    this.view.renderGameplay(this.gameplayState);
     this.view.applyTheme(selectedPlanet.visuals.theme);
     this.view.setViewMode(this.mode, selectedPlanet.visuals.theme);
+    this.resetAstronomicalClock(selectedPlanet);
 
     if (this.renderer.isReady()) {
       this.renderer.applySystem(this.system);
@@ -53,6 +71,7 @@ export class AppController {
 
     this.mode = mode;
     this.view.renderSystem(this.system, this.mode, this.selectedPlanetIndex);
+    this.view.renderGameplay(this.gameplayState);
     this.view.setViewMode(this.mode, this.system.planets[this.selectedPlanetIndex].visuals.theme);
     if (this.renderer.isReady()) {
       this.renderer.setMode(this.mode);
@@ -66,18 +85,71 @@ export class AppController {
 
     this.selectedPlanetIndex = index;
     this.mode = "planet";
-    const selectedPlanet = this.system.planets[index];
+    const selectedPlanet = createGameplayPlanetSnapshot(this.system.planets[index], this.gameplayState);
     const isOccupiedPlanet = index === this.system.occupiedPlanetIndex;
 
     this.view.renderSystem(this.system, this.mode, this.selectedPlanetIndex);
-    this.view.renderPlanet(this.system, selectedPlanet, isOccupiedPlanet);
+    this.view.renderPlanet(this.system, selectedPlanet, isOccupiedPlanet, this.gameplayState);
+    this.view.renderGameplay(this.gameplayState);
     this.view.applyTheme(selectedPlanet.visuals.theme);
     this.view.setViewMode(this.mode, selectedPlanet.visuals.theme);
+    this.resetAstronomicalClock(selectedPlanet);
 
     if (this.renderer.isReady()) {
       this.renderer.setFocusPlanet(this.system, selectedPlanet);
       this.renderer.setMode(this.mode);
       this.renderer.setSelectedPlanet(index);
     }
+  }
+
+  applyAction(actionId) {
+    if (!this.system || !this.gameplayState) {
+      return;
+    }
+
+    this.gameplayState = applyGameplayAction(this.system, this.gameplayState, actionId);
+    const selectedPlanet = createGameplayPlanetSnapshot(this.system.planets[this.selectedPlanetIndex], this.gameplayState);
+    const isOccupiedPlanet = this.selectedPlanetIndex === this.system.occupiedPlanetIndex;
+    this.view.renderPlanet(this.system, selectedPlanet, isOccupiedPlanet, this.gameplayState);
+    this.view.renderGameplay(this.gameplayState);
+  }
+
+  resetAstronomicalClock(planet) {
+    if (!this.system || !planet) {
+      return;
+    }
+
+    this.clockState = createAstronomicalClockState(this.system, planet);
+    this.clockStartTime = performance.now();
+    this.updateAstronomicalClock();
+    this.startClockLoop();
+  }
+
+  updateAstronomicalClock() {
+    if (!this.system || !this.clockState) {
+      return;
+    }
+
+    const planet = this.system.planets[this.selectedPlanetIndex];
+    const elapsedSeconds = Math.max(0, (performance.now() - this.clockStartTime) / 1000);
+    this.view.renderAstronomicalClock(formatAstronomicalClock(this.clockState, planet, elapsedSeconds));
+  }
+
+  startClockLoop() {
+    if (this.clockFrame) {
+      cancelAnimationFrame(this.clockFrame);
+    }
+
+    const tick = () => {
+      if (!this.system || !this.clockState) {
+        this.clockFrame = 0;
+        return;
+      }
+
+      this.updateAstronomicalClock();
+      this.clockFrame = requestAnimationFrame(tick);
+    };
+
+    this.clockFrame = requestAnimationFrame(tick);
   }
 }

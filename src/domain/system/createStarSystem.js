@@ -356,8 +356,15 @@ function createRingProfile(systemSeed, planet, orbitalConstraints) {
   return {
     innerFactor: roundTo(randomRange(seeded, 1.45, safeInnerFactor), 2),
     outerFactor: roundTo(randomRange(seeded, safeInnerFactor + 0.16, safeOuterFactor), 2),
-    opacity: roundTo(randomRange(seeded, 0.08, 0.34), 2),
-    color: planet.kind.includes("giant") ? "#d8c2a0" : "#b7cad5",
+    opacity: roundTo(
+      randomRange(
+        seeded,
+        planet.kind === "gas-giant" ? 0.34 : planet.kind === "ice-giant" ? 0.24 : 0.16,
+        planet.kind === "gas-giant" ? 0.74 : planet.kind === "ice-giant" ? 0.52 : 0.36,
+      ),
+      2,
+    ),
+    color: planet.kind === "ice-giant" ? "#b8dde3" : planet.kind.includes("giant") ? "#d8c2a0" : "#b7cad5",
     tiltDeg: roundTo(randomRange(seeded, -18, 18), 1),
   };
 }

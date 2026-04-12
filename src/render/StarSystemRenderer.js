@@ -9,6 +9,7 @@ import {
   PLANET_FRAGMENT_SHADER,
   PLANET_VERTEX_SHADER,
 } from "./planetDetailShaders.js";
+import { RING_FRAGMENT_SHADER, RING_VERTEX_SHADER } from "./ringShaders.js";
 
 const TAU = Math.PI * 2;
 const SYSTEM_BACKGROUND_COLOR = 0x060b13;
@@ -34,16 +35,16 @@ function clampMoonOrbitRadius(sceneOrbitRadius, planetRadius, moonRadius, laneWi
   return Math.min(sceneOrbitRadius, hardMax - moonRadius * 1.2);
 }
 
-function overviewMoonRenderLimit(planet) {
-  if (planet.kind === "gas-giant") {
-    return 18;
+function shouldRenderOverviewMoonOrbit(index, moonCount) {
+  if (moonCount <= 20) {
+    return true;
   }
 
-  if (planet.kind === "ice-giant") {
-    return 12;
+  if (index === 0 || index === moonCount - 1) {
+    return true;
   }
 
-  return 8;
+  return index % Math.max(2, Math.ceil(moonCount / 20)) === 0;
 }
 
 function detailMoonOrbitRadius(planet, moon, moonIndex, moonCount) {
@@ -174,37 +175,161 @@ function smoothPulse(value) {
   return Math.sin(value * Math.PI);
 }
 
-function createStripedRingTexture(seedKey) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 32;
-  const context = canvas.getContext("2d");
-  const rand = createPRNG(`ring-texture:${seedKey}`);
-  const image = context.createImageData(canvas.width, canvas.height);
+function createRingTextureSet(seedKey, planet, { detail = false } = {}) {
+  const width = detail ? 1024 : 768;
+  const profileCanvas = document.createElement("canvas");
+  profileCanvas.width = width;
+  profileCanvas.height = 8;
+  const profileContext = profileCanvas.getContext("2d");
+  const profileImage = profileContext.createImageData(profileCanvas.width, profileCanvas.height);
 
-  for (let x = 0; x < canvas.width; x += 1) {
-    const radial = x / (canvas.width - 1);
-    const edgeFade = Math.sin(radial * Math.PI);
-    const broadBands = 0.58 + 0.34 * Math.sin(radial * 34 + rand() * TAU);
-    const fineBands = 0.76 + 0.24 * Math.sin(radial * 180 + rand() * TAU);
-    const alpha = Math.max(0, edgeFade * broadBands * fineBands);
+  const disturbanceCanvas = document.createElement("canvas");
+  disturbanceCanvas.width = width;
+  disturbanceCanvas.height = detail ? 256 : 128;
+  const disturbanceContext = disturbanceCanvas.getContext("2d");
+  const disturbanceImage = disturbanceContext.createImageData(disturbanceCanvas.width, disturbanceCanvas.height);
 
-    for (let y = 0; y < canvas.height; y += 1) {
-      const index = (y * canvas.width + x) * 4;
-      const verticalFade = 0.78 + 0.22 * Math.sin((y / canvas.height) * Math.PI);
-      const value = 210 + Math.floor(35 * broadBands);
-      image.data[index] = value;
-      image.data[index + 1] = value;
-      image.data[index + 2] = value - 12;
-      image.data[index + 3] = Math.round(alpha * verticalFade * 255);
+  const rand = createPRNG(`ring-profile:${seedKey}`);
+  const baseColor = new THREE.Color(planet.ring.color);
+  const coolColor = baseColor.clone().lerp(new THREE.Color("#e7edf2"), planet.kind === "ice-giant" ? 0.42 : 0.24);
+  const warmColor = baseColor.clone().lerp(new THREE.Color("#8f7658"), planet.kind === "gas-giant" ? 0.24 : 0.12);
+  const bands = [];
+  const gaps = [];
+  const bandCount = detail ? 18 : 12;
+  const gapCount = detail ? 5 : 4;
+  const sizeWeight = new Float32Array(width);
+  const densityProfile = new Float32Array(width);
+
+  for (let index = 0; index < bandCount; index += 1) {
+    bands.push({
+      center: 0.06 + rand() * 0.88,
+      width: (detail ? 0.015 : 0.02) + rand() * (detail ? 0.07 : 0.09),
+      density: 0.24 + rand() * 0.88,
+      brightness: 0.46 + rand() * 0.48,
+      grain: 0.18 + rand() * 0.82,
+      tint: rand() * 0.3 - 0.15,
+    });
+  }
+
+  for (let index = 0; index < gapCount; index += 1) {
+    gaps.push({
+      center: 0.12 + rand() * 0.76,
+      width: (detail ? 0.012 : 0.018) + rand() * (detail ? 0.04 : 0.05),
+      depth: 0.48 + rand() * 0.44,
+    });
+  }
+
+  for (let x = 0; x < width; x += 1) {
+    const radial = x / (width - 1);
+    const edgeFade = Math.pow(Math.sin(radial * Math.PI), detail ? 0.58 : 0.76);
+    let density = 0;
+    let brightness = 0;
+    let grain = 0;
+    let tint = 0;
+
+    bands.forEach((band) => {
+      const d = Math.abs(radial - band.center);
+      const response = Math.exp(-Math.pow(d / band.width, 2.0));
+      density += response * band.density;
+      brightness += response * band.brightness;
+      grain += response * band.grain;
+      tint += response * band.tint;
+    });
+
+    density /= Math.max(bands.length * 0.34, 1);
+    brightness /= Math.max(bands.length * 0.34, 1);
+    grain /= Math.max(bands.length * 0.34, 1);
+
+    gaps.forEach((gap) => {
+      const d = Math.abs(radial - gap.center);
+      const response = Math.exp(-Math.pow(d / gap.width, 2.0));
+      density *= 1.0 - response * gap.depth;
+    });
+
+    const fineStripes = 0.82 + 0.18 * Math.sin(radial * (detail ? 180.0 : 124.0) + 1.2);
+    density = THREE.MathUtils.clamp(density * edgeFade * fineStripes, 0, 1);
+    brightness = THREE.MathUtils.clamp(0.42 + brightness * 0.52, 0.28, 1);
+    grain = THREE.MathUtils.clamp(0.24 + grain * 0.7, 0.14, 1);
+    sizeWeight[x] = grain;
+    densityProfile[x] = density;
+
+    const ringColor = warmColor.clone().lerp(coolColor, 0.36 + grain * 0.34).offsetHSL(0, 0, tint * 0.08).multiplyScalar(brightness);
+
+    for (let y = 0; y < profileCanvas.height; y += 1) {
+      const offset = (y * width + x) * 4;
+      profileImage.data[offset] = Math.round(THREE.MathUtils.clamp(ringColor.r, 0, 1) * 255);
+      profileImage.data[offset + 1] = Math.round(THREE.MathUtils.clamp(ringColor.g, 0, 1) * 255);
+      profileImage.data[offset + 2] = Math.round(THREE.MathUtils.clamp(ringColor.b, 0, 1) * 255);
+      profileImage.data[offset + 3] = Math.round(density * 255);
     }
   }
 
-  context.putImageData(image, 0, 0);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.needsUpdate = true;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
+  for (let y = 0; y < disturbanceCanvas.height; y += 1) {
+    const azimuth = y / disturbanceCanvas.height;
+
+    for (let x = 0; x < width; x += 1) {
+      const radial = x / (width - 1);
+      const grain = sizeWeight[x];
+      const density = densityProfile[x];
+      const cellA = 0.52 + 0.48 * Math.sin(azimuth * TAU * (5.0 + grain * 11.0) + radial * 17.0);
+      const cellB = 0.52 + 0.48 * Math.sin(azimuth * TAU * (15.0 + grain * 28.0) + radial * 39.0 + 1.7);
+      const cellC = 0.52 + 0.48 * Math.sin(azimuth * TAU * (36.0 + grain * 44.0) + radial * 81.0 + 0.6);
+      const valueA = THREE.MathUtils.clamp((cellA * 0.45 + cellB * 0.55) * (0.42 + density * 0.74), 0, 1);
+      const valueB = THREE.MathUtils.clamp((cellB * 0.42 + cellC * 0.58) * (0.38 + grain * 0.72), 0, 1);
+      const offset = (y * width + x) * 4;
+      disturbanceImage.data[offset] = Math.round(valueA * 255);
+      disturbanceImage.data[offset + 1] = Math.round(valueB * 255);
+      disturbanceImage.data[offset + 2] = Math.round(valueB * 255);
+      disturbanceImage.data[offset + 3] = 255;
+    }
+  }
+
+  profileContext.putImageData(profileImage, 0, 0);
+  disturbanceContext.putImageData(disturbanceImage, 0, 0);
+
+  const profileTexture = new THREE.CanvasTexture(profileCanvas);
+  profileTexture.needsUpdate = true;
+  profileTexture.colorSpace = THREE.SRGBColorSpace;
+  profileTexture.wrapS = THREE.ClampToEdgeWrapping;
+  profileTexture.wrapT = THREE.ClampToEdgeWrapping;
+  profileTexture.minFilter = THREE.LinearFilter;
+  profileTexture.magFilter = THREE.LinearFilter;
+
+  const disturbanceTexture = new THREE.CanvasTexture(disturbanceCanvas);
+  disturbanceTexture.needsUpdate = true;
+  disturbanceTexture.wrapS = THREE.RepeatWrapping;
+  disturbanceTexture.wrapT = THREE.RepeatWrapping;
+  disturbanceTexture.minFilter = THREE.LinearFilter;
+  disturbanceTexture.magFilter = THREE.LinearFilter;
+
+  return {
+    profileTexture,
+    disturbanceTexture,
+  };
+}
+
+function createRingMaterial(seedKey, planet, innerRadius, outerRadius, { detail = false } = {}) {
+  const { profileTexture, disturbanceTexture } = createRingTextureSet(seedKey, planet, { detail });
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uProfileTex: { value: profileTexture },
+      uDisturbanceTex: { value: disturbanceTexture },
+      uLightDir: { value: new THREE.Vector3(0.58, 0.24, 0.78).normalize() },
+      uInnerRadius: { value: innerRadius },
+      uOuterRadius: { value: outerRadius },
+      uOpacity: { value: detail ? Math.min(1.04, planet.ring.opacity + 0.28) : Math.min(1.28, planet.ring.opacity + 0.48) },
+      uTime: { value: 0 },
+      uRotationScale: { value: detail ? 0.22 : 0.14 },
+      uBrightness: { value: detail ? 1.12 : 1.26 },
+      uClumpContrast: { value: detail ? 0.46 : 0.28 },
+      uDetailStrength: { value: detail ? 0.92 : 0.18 },
+    },
+    vertexShader: RING_VERTEX_SHADER,
+    fragmentShader: RING_FRAGMENT_SHADER,
+  });
 }
 
 function createOverviewPlanetTexture(systemSeed, planet) {
@@ -397,23 +522,35 @@ export class StarSystemRenderer {
     this.detailSatelliteGroup = null;
     this.detailMoonRecords = [];
     this.detailRingMeshes = [];
+    this.detailRingMaterials = [];
     this.meteorGroup = null;
     this.meteorRecords = [];
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
+    this.resizeObserver = null;
+    this.resizeFrame = 0;
+    this.boundResize = () => this.scheduleResize();
+    this.boundOrientationResize = () => {
+      this.scheduleResize();
+      window.setTimeout(() => this.scheduleResize(), 120);
+      window.setTimeout(() => this.scheduleResize(), 320);
+    };
 
     this.init();
   }
 
   init() {
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-      this.renderer.setSize(this.viewportElement.clientWidth, this.viewportElement.clientHeight);
+      this.renderer.setSize(this.viewportElement.clientWidth, this.viewportElement.clientHeight, false);
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 0.9;
       this.renderer.setClearColor(SYSTEM_BACKGROUND_COLOR, 1);
+      this.renderer.domElement.style.width = "100%";
+      this.renderer.domElement.style.height = "100%";
+      this.renderer.domElement.style.display = "block";
       this.viewportElement.appendChild(this.renderer.domElement);
 
       this.scene = new THREE.Scene();
@@ -476,12 +613,33 @@ export class StarSystemRenderer {
       this.ready = true;
 
       this.setMode("system");
-      window.addEventListener("resize", () => this.resize());
+      window.addEventListener("resize", this.boundResize);
+      window.addEventListener("orientationchange", this.boundOrientationResize);
+      window.visualViewport?.addEventListener?.("resize", this.boundResize);
+      if (typeof ResizeObserver !== "undefined") {
+        this.resizeObserver = new ResizeObserver(() => this.scheduleResize());
+        this.resizeObserver.observe(this.viewportElement);
+      }
       this.renderer.domElement.addEventListener("pointerup", (event) => this.handlePointerUp(event));
       this.animate();
     } catch (error) {
       this.ready = false;
     }
+  }
+
+  scheduleResize() {
+    if (!this.ready) {
+      return;
+    }
+
+    if (this.resizeFrame) {
+      cancelAnimationFrame(this.resizeFrame);
+    }
+
+    this.resizeFrame = requestAnimationFrame(() => {
+      this.resizeFrame = 0;
+      this.resize();
+    });
   }
 
   initDetailPlanet() {
@@ -560,6 +718,7 @@ export class StarSystemRenderer {
   clearDetailSatellites() {
     this.detailMoonRecords = [];
     this.detailRingMeshes = [];
+    this.detailRingMaterials = [];
     while (this.detailSatelliteGroup.children.length) {
       const child = this.detailSatelliteGroup.children[this.detailSatelliteGroup.children.length - 1];
       this.detailSatelliteGroup.remove(child);
@@ -631,10 +790,10 @@ export class StarSystemRenderer {
     this.detailCloudUniforms.uStorminess.value = profile.storminess;
     this.detailCloudUniforms.uAtmosphereDensity.value = profile.atmosphereDensity;
     this.detailCloudUniforms.uGasGiant.value = profile.gasGiant;
-    this.detailBackgroundColor = new THREE.Color(profile.theme.backgroundBottom);
+    this.detailBackgroundColor = new THREE.Color(SYSTEM_BACKGROUND_COLOR);
     if (this.mode === "planet") {
-      this.scene.background = null;
-      this.renderer.setClearColor(0x000000, 0);
+      this.scene.background = this.detailBackgroundColor.clone();
+      this.renderer.setClearColor(this.detailBackgroundColor, 1);
     }
     this.scene.fog.color = new THREE.Color(profile.theme.backgroundBottom);
     this.detailPlanetGroup.rotation.z = THREE.MathUtils.degToRad(planet.axialTiltDeg ?? 0);
@@ -645,40 +804,33 @@ export class StarSystemRenderer {
     this.clearDetailSatellites();
 
     if (planet.ring) {
-      const ringTexture = createStripedRingTexture(`detail:${system.inputSeed}:${planet.name}`);
       const outerRadius = 1.92 + planet.ring.outerFactor * 0.18;
       const innerRadius = Math.max(1.56, outerRadius - 0.32);
+      const ringMaterial = createRingMaterial(`detail:${system.inputSeed}:${planet.name}`, planet, innerRadius, outerRadius, { detail: true });
 
       const ringMesh = new THREE.Mesh(
         new THREE.RingGeometry(innerRadius, outerRadius, 160),
-        new THREE.MeshBasicMaterial({
-          map: ringTexture,
-          color: new THREE.Color(planet.ring.color),
-          transparent: true,
-          opacity: Math.min(0.88, planet.ring.opacity + 0.24),
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-        }),
+        ringMaterial,
       );
       ringMesh.rotation.x = Math.PI / 2;
       ringMesh.rotation.z = THREE.MathUtils.degToRad(planet.ring.tiltDeg ?? 0);
       this.detailSatelliteGroup.add(ringMesh);
 
-      const glowMesh = new THREE.Mesh(
-        new THREE.RingGeometry(innerRadius * 0.96, outerRadius * 1.04, 160),
+      const dustMesh = new THREE.Mesh(
+        new THREE.RingGeometry(innerRadius * 0.92, outerRadius * 1.1, 160),
         new THREE.MeshBasicMaterial({
-          color: new THREE.Color(planet.ring.color).offsetHSL(0.02, 0.08, 0.12),
+          color: new THREE.Color(planet.ring.color).offsetHSL(0.01, -0.04, 0.08),
           transparent: true,
-          opacity: 0.18,
+          opacity: Math.min(0.1, planet.ring.opacity * 0.05 + 0.02),
           side: THREE.DoubleSide,
           depthWrite: false,
-          blending: THREE.AdditiveBlending,
+          blending: THREE.NormalBlending,
         }),
       );
-      glowMesh.rotation.copy(ringMesh.rotation);
-      this.detailSatelliteGroup.add(glowMesh);
-      this.detailRingMeshes.push(ringMesh, glowMesh);
+      dustMesh.rotation.copy(ringMesh.rotation);
+      this.detailSatelliteGroup.add(dustMesh);
+      this.detailRingMeshes.push(ringMesh, dustMesh);
+      this.detailRingMaterials.push(ringMaterial);
     }
 
     const detailMoonCount = planet.moons.length;
@@ -739,8 +891,9 @@ export class StarSystemRenderer {
       this.controls.minPolarAngle = Math.PI * 0.14;
       this.controls.maxPolarAngle = Math.PI * 0.48;
     } else {
-      this.scene.background = null;
-      this.renderer.setClearColor(0x000000, 0);
+      const detailBackground = this.detailBackgroundColor?.clone?.() ?? new THREE.Color(SYSTEM_BACKGROUND_COLOR);
+      this.scene.background = detailBackground;
+      this.renderer.setClearColor(detailBackground, 1);
       this.camera.position.set(0, 1.1, 5.6);
       this.controls.target.set(0, 0, 0);
       this.controls.minDistance = 2.4;
@@ -823,6 +976,7 @@ export class StarSystemRenderer {
       const nextOrbit = index < system.planets.length - 1 ? orbitToSceneSemiMajorAxis(system.planets[index + 1].orbitAU) : semiMajorAxis + 10;
       const availableLane = Math.min(semiMajorAxis - previousOrbit, nextOrbit - semiMajorAxis);
       const planetRadius = planetToSceneRadius(planet);
+      const ringMaterials = [];
       const overviewTexture = createOverviewPlanetTexture(system.inputSeed, planet);
       const isOccupiedPlanet = index === occupiedIndex;
       const isSelectedPlanet = index === this.selectedPlanetIndex;
@@ -910,21 +1064,27 @@ export class StarSystemRenderer {
       if (planet.ring) {
         const ringOuterRadius = Math.min(planetRadius * planet.ring.outerFactor, availableLane * 0.22);
         const ringInnerRadius = Math.min(planetRadius * planet.ring.innerFactor, ringOuterRadius * 0.84);
-        const ringGeometry = new THREE.RingGeometry(ringInnerRadius, ringOuterRadius, 64);
-        const ringTexture = createStripedRingTexture(`${system.inputSeed}:${planet.name}`);
-        const ringMaterial = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(planet.ring.color),
-          map: ringTexture,
-          transparent: true,
-          opacity: planet.ring.opacity,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-        });
+        const ringGeometry = new THREE.RingGeometry(ringInnerRadius, ringOuterRadius, 96);
+        const backdropMesh = new THREE.Mesh(
+          new THREE.RingGeometry(ringInnerRadius * 0.996, ringOuterRadius * 1.004, 96),
+          new THREE.MeshBasicMaterial({
+            color: new THREE.Color(planet.ring.color).offsetHSL(0, 0, 0.08),
+            transparent: true,
+            opacity: Math.min(0.24, planet.ring.opacity * 0.24 + 0.12),
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.NormalBlending,
+          }),
+        );
+        backdropMesh.rotation.x = Math.PI / 2;
+        backdropMesh.rotation.z = THREE.MathUtils.degToRad(planet.ring.tiltDeg ?? 0);
+        satellitePlaneGroup.add(backdropMesh);
+        const ringMaterial = createRingMaterial(`${system.inputSeed}:${planet.name}`, planet, ringInnerRadius, ringOuterRadius);
         const ringMesh = new THREE.Mesh(ringGeometry, ringMaterial);
         ringMesh.rotation.x = Math.PI / 2;
         ringMesh.rotation.z = THREE.MathUtils.degToRad(planet.ring.tiltDeg ?? 0);
         satellitePlaneGroup.add(ringMesh);
+        ringMaterials.push(ringMaterial);
       }
 
       const labelStates = {
@@ -969,11 +1129,10 @@ export class StarSystemRenderer {
       );
       leaderLine.renderOrder = 19;
       planetAnchor.add(leaderLine);
-      labelSprite.userData.planetIndex = index;
       planetMesh.userData.planetIndex = index;
 
       const moonRecords = [];
-      planet.moons.slice(0, overviewMoonRenderLimit(planet)).forEach((moon, moonIndex) => {
+      planet.moons.forEach((moon, moonIndex) => {
         const moonRadius = moonToSceneRadius(moon);
         const moonOrbitRadius = clampMoonOrbitRadius(
           moonOrbitToSceneRadius(planetRadius, moon.orbitRadiusPlanetRadii),
@@ -981,8 +1140,10 @@ export class StarSystemRenderer {
           moonRadius,
           availableLane,
         );
-        const moonOrbitLine = createOrbitLine(moonOrbitRadius, moon.eccentricity, moon, new THREE.Color("#607083"), 0.06);
-        satellitePlaneGroup.add(moonOrbitLine);
+        if (shouldRenderOverviewMoonOrbit(moonIndex, planet.moons.length)) {
+          const moonOrbitLine = createOrbitLine(moonOrbitRadius, moon.eccentricity, moon, new THREE.Color("#607083"), 0.06);
+          satellitePlaneGroup.add(moonOrbitLine);
+        }
 
         const moonAnchor = new THREE.Group();
         satellitePlaneGroup.add(moonAnchor);
@@ -1029,6 +1190,7 @@ export class StarSystemRenderer {
         displayPeriodSeconds: planetDisplayPeriodSeconds(planet.orbitalPeriodYears),
         orbitPhase: planet.orbitPhase ?? 0,
         moonRecords,
+        ringMaterials,
         axialSpeed: planet.kind.includes("giant") ? 0.005 : 0.0034,
       });
     });
@@ -1112,7 +1274,7 @@ export class StarSystemRenderer {
     this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointer, this.camera);
 
-    const targets = this.bodyRecords.flatMap((record) => [record.labelSprite, record.planetMesh]);
+    const targets = this.bodyRecords.map((record) => record.planetMesh);
     const intersections = this.raycaster.intersectObjects(targets, false);
     const picked = intersections.find((entry) => typeof entry.object.userData?.planetIndex === "number");
     if (picked) {
@@ -1148,9 +1310,13 @@ export class StarSystemRenderer {
       return;
     }
 
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
+    this.renderer.setSize(width, height, false);
+    this.renderer.domElement.style.width = "100%";
+    this.renderer.domElement.style.height = "100%";
+    this.controls.update();
 
     if (this.onResize) {
       this.onResize();
@@ -1167,6 +1333,10 @@ export class StarSystemRenderer {
     this.bodyRecords.forEach((record) => {
       record.overviewUniforms.uTime.value = elapsed;
       record.cloudUniforms.uTime.value = elapsed;
+      record.ringMaterials.forEach((material) => {
+        material.uniforms.uTime.value = elapsed;
+        material.uniforms.uLightDir.value.copy(this.sunLight.position).normalize();
+      });
       const orbitPosition = positionOnOrbit(
         record.semiMajorAxis,
         record.eccentricity,
@@ -1203,6 +1373,10 @@ export class StarSystemRenderer {
 
     this.detailUniforms.uTime.value = elapsed;
     this.detailCloudUniforms.uTime.value = elapsed;
+    this.detailRingMaterials.forEach((material) => {
+      material.uniforms.uTime.value = elapsed;
+      material.uniforms.uLightDir.value.copy(this.sunLight.position).normalize();
+    });
     this.detailPlanetGroup.rotation.y += 0.0018;
     this.detailCloudMesh.rotation.y += 0.0012;
     this.detailCloudMesh.rotation.x = Math.sin(elapsed * 0.08) * 0.04;
@@ -1216,10 +1390,6 @@ export class StarSystemRenderer {
       moon.anchor.position.copy(moonPosition);
       moon.mesh.rotation.y += 0.01;
     });
-    this.detailRingMeshes.forEach((ringMesh, index) => {
-      ringMesh.rotation.z += index % 2 === 0 ? 0.0007 : -0.00045;
-    });
-
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
     requestAnimationFrame(() => this.animate());
