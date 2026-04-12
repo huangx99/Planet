@@ -3,7 +3,7 @@ import { createPRNG } from "../../core/random.js";
 
 function hsl(h, s, l) {
   const hue = ((h % 360) + 360) % 360;
-  return `hsl(${hue} ${Math.round(s)}% ${Math.round(l)}%)`;
+  return `hsl(${hue}, ${Math.round(s)}%, ${Math.round(l)}%)`;
 }
 
 function surfaceDescriptor(kind, env) {

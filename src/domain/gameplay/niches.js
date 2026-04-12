@@ -198,7 +198,7 @@ export function deriveEcosystemState(environment) {
     stabilityLabel: describeStability(stabilityScore),
     pressureLabel: describePressure(environment),
     dominantNiche: dominant,
-    headline: `${dominant.label} 主导，当前已打开 ${activeCount} 个可持续生态位。`,
-    detail: `${describeStability(stabilityScore)}，当前环境压力为 ${describePressure(environment)}。`,
+    headline: `${dominant.label} 暂时领跑，当前环境正在决定生命萌芽最先扎根的位置。`,
+    detail: `${describeStability(stabilityScore)}，当前环境压力为 ${describePressure(environment)}。这些条件会直接影响生命萌芽后续的分化方向。`,
   };
 }

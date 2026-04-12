@@ -61,7 +61,7 @@ export function buildTelemetryModel(timeline, worldModel) {
   return {
     trendSeries,
     composition,
-    compositionCenterLabel: worldModel.ecosystem.dominantNiche.label,
-    compositionCenterValue: `${worldModel.ecosystem.activeCount} 位`,
+    compositionCenterLabel: worldModel.lineages.activeCount ? "萌芽演化" : "塑形期",
+    compositionCenterValue: worldModel.lineages.activeCount ? `${worldModel.lineages.activeCount} 种` : "未点燃",
   };
 }

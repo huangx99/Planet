@@ -15,6 +15,8 @@ export class AppController {
     this.clockFrame = 0;
     this.gameplayState = null;
     this.selectedActionId = null;
+    this.selectedLineageId = null;
+    this.isApplyingAction = false;
   }
 
   start() {
@@ -25,6 +27,8 @@ export class AppController {
       onSelectPlanet: (index) => this.selectPlanet(index),
       onSelectAction: (actionId) => this.previewAction(actionId),
       onConfirmAction: () => this.applySelectedAction(),
+      onOpenEvolutionTree: (lineageId) => this.openEvolutionTree(lineageId),
+      onCloseEvolutionTree: () => this.closeEvolutionTree(),
     });
 
     this.renderer.onResize = () => this.view.syncViewportHeight();
@@ -59,7 +63,7 @@ export class AppController {
     this.selectedPlanetIndex = this.system.occupiedPlanetIndex;
     this.gameplayState = createGameplayState(this.system);
     this.syncSelections();
-    const selectedPlanet = createGameplayPlanetSnapshot(this.system.planets[this.selectedPlanetIndex], this.gameplayState);
+    const selectedPlanet = createGameplayPlanetSnapshot(this.system, this.system.planets[this.selectedPlanetIndex], this.gameplayState);
 
     this.view.setSessionStarted(true);
     this.view.setSeedValue(this.system.inputSeed);
@@ -85,10 +89,12 @@ export class AppController {
     }
 
     this.mode = mode;
+    const selectedPlanet = createGameplayPlanetSnapshot(this.system, this.system.planets[this.selectedPlanetIndex], this.gameplayState);
     this.view.renderSystem(this.system, this.mode, this.selectedPlanetIndex);
     this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
-    this.view.setViewMode(this.mode, this.system.planets[this.selectedPlanetIndex].visuals.theme);
+    this.view.setViewMode(this.mode, selectedPlanet.visuals.theme);
     if (this.renderer.isReady()) {
+      this.renderer.setFocusPlanet(this.system, selectedPlanet);
       this.renderer.setMode(this.mode);
     }
   }
@@ -100,7 +106,7 @@ export class AppController {
 
     this.selectedPlanetIndex = index;
     this.mode = "planet";
-    const selectedPlanet = createGameplayPlanetSnapshot(this.system.planets[index], this.gameplayState);
+    const selectedPlanet = createGameplayPlanetSnapshot(this.system, this.system.planets[index], this.gameplayState);
     const isOccupiedPlanet = index === this.system.occupiedPlanetIndex;
 
     this.view.renderSystem(this.system, this.mode, this.selectedPlanetIndex);
@@ -126,35 +132,70 @@ export class AppController {
     this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
   }
 
-  applySelectedAction() {
-    if (!this.system || !this.gameplayState || !this.selectedActionId) {
+  async applySelectedAction() {
+    if (!this.system || !this.gameplayState || !this.selectedActionId || this.isApplyingAction) {
       return;
     }
 
-    this.gameplayState = applyGameplayAction(
-      this.system,
-      this.gameplayState,
-      this.selectedActionId,
-    );
-    this.syncSelections();
-    const selectedPlanet = createGameplayPlanetSnapshot(this.system.planets[this.selectedPlanetIndex], this.gameplayState);
-    const isOccupiedPlanet = this.selectedPlanetIndex === this.system.occupiedPlanetIndex;
-    this.view.renderPlanet(this.system, selectedPlanet, isOccupiedPlanet, this.gameplayState);
+    this.isApplyingAction = true;
+
+    try {
+      this.gameplayState = await applyGameplayAction(
+        this.system,
+        this.gameplayState,
+        this.selectedActionId,
+      );
+      this.syncSelections();
+      const selectedPlanet = createGameplayPlanetSnapshot(this.system, this.system.planets[this.selectedPlanetIndex], this.gameplayState);
+      const isOccupiedPlanet = this.selectedPlanetIndex === this.system.occupiedPlanetIndex;
+      this.view.renderPlanet(this.system, selectedPlanet, isOccupiedPlanet, this.gameplayState);
+      this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
+      this.view.applyTheme(selectedPlanet.visuals.theme);
+      this.view.setViewMode(this.mode, selectedPlanet.visuals.theme);
+      if (this.renderer.isReady()) {
+        this.renderer.setFocusPlanet(this.system, selectedPlanet);
+      }
+    } finally {
+      this.isApplyingAction = false;
+    }
+  }
+
+  openEvolutionTree(lineageId) {
+    if (!this.gameplayState?.lineages?.some((lineage) => lineage.id === lineageId)) {
+      return;
+    }
+
+    this.selectedLineageId = lineageId;
+    this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
+  }
+
+  closeEvolutionTree() {
+    if (!this.selectedLineageId) {
+      return;
+    }
+
+    this.selectedLineageId = null;
     this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
   }
 
   syncSelections() {
     const actions = this.gameplayState?.actions ?? [];
+    const lineages = this.gameplayState?.lineages ?? [];
     if (!actions.length) {
       this.selectedActionId = null;
     } else if (!actions.some((action) => action.id === this.selectedActionId)) {
       this.selectedActionId = actions[0].id;
+    }
+
+    if (this.selectedLineageId && !lineages.some((lineage) => lineage.id === this.selectedLineageId)) {
+      this.selectedLineageId = null;
     }
   }
 
   getGameplaySelections() {
     return {
       selectedActionId: this.selectedActionId,
+      selectedLineageId: this.selectedLineageId,
     };
   }
 

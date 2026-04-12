@@ -175,6 +175,12 @@ function smoothPulse(value) {
   return Math.sin(value * Math.PI);
 }
 
+function cloneColorMap(colors) {
+  return Object.fromEntries(
+    Object.entries(colors).map(([key, value]) => [key, new THREE.Color(value)]),
+  );
+}
+
 function createRingTextureSet(seedKey, planet, { detail = false } = {}) {
   const width = detail ? 1024 : 768;
   const profileCanvas = document.createElement("canvas");
@@ -517,12 +523,17 @@ export class StarSystemRenderer {
     this.detailUniforms = null;
     this.detailCloudUniforms = null;
     this.detailAtmosphereMaterial = null;
+    this.detailRenderTargets = null;
+    this.detailBackgroundColor = new THREE.Color(SYSTEM_BACKGROUND_COLOR);
     this.detailCloudMesh = null;
     this.detailPlanetGroup = null;
     this.detailSatelliteGroup = null;
+    this.detailArtificialGroup = null;
     this.detailMoonRecords = [];
     this.detailRingMeshes = [];
     this.detailRingMaterials = [];
+    this.detailArtificialRecords = [];
+    this.detailArtifactSignature = "";
     this.meteorGroup = null;
     this.meteorRecords = [];
     this.raycaster = new THREE.Raycaster();
@@ -602,6 +613,9 @@ export class StarSystemRenderer {
           sizeAttenuation: true,
           transparent: true,
           opacity: 0.9,
+          fog: false,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
         }),
       );
       this.scene.add(this.starfield);
@@ -647,6 +661,8 @@ export class StarSystemRenderer {
     this.detailGroup.add(this.detailPlanetGroup);
     this.detailSatelliteGroup = new THREE.Group();
     this.detailPlanetGroup.add(this.detailSatelliteGroup);
+    this.detailArtificialGroup = new THREE.Group();
+    this.detailPlanetGroup.add(this.detailArtificialGroup);
 
     const sphereGeometry = new THREE.IcosahedronGeometry(1.45, 64);
 
@@ -663,6 +679,10 @@ export class StarSystemRenderer {
       uStorminess: { value: 0.2 },
       uGasGiant: { value: 0 },
       uRoughness: { value: 0.45 },
+      uBiosphere: { value: 0.22 },
+      uHazard: { value: 0.14 },
+      uCityLights: { value: 0 },
+      uPollution: { value: 0 },
       uLandLow: { value: new THREE.Color("#4d8f5f") },
       uLandHigh: { value: new THREE.Color("#dfe8c8") },
       uOceanDeep: { value: new THREE.Color("#12325e") },
@@ -685,6 +705,7 @@ export class StarSystemRenderer {
       uStorminess: { value: 0.3 },
       uAtmosphereDensity: { value: 0.6 },
       uGasGiant: { value: 0 },
+      uPollution: { value: 0 },
     };
 
     const cloudMaterial = new THREE.ShaderMaterial({
@@ -707,12 +728,256 @@ export class StarSystemRenderer {
         uColor: { value: new THREE.Color("#8bdcff") },
         uLightDir: { value: new THREE.Vector3(0.58, 0.24, 0.78).normalize() },
         uDensity: { value: 0.6 },
+        uAura: { value: 0.2 },
+        uPollution: { value: 0 },
       },
       vertexShader: ATMOSPHERE_VERTEX_SHADER,
       fragmentShader: ATMOSPHERE_FRAGMENT_SHADER,
     });
 
     this.detailPlanetGroup.add(new THREE.Mesh(sphereGeometry, this.detailAtmosphereMaterial));
+  }
+
+  buildDetailRenderProfile(planet) {
+    const profile = planet.visuals;
+    const environment = planet.environment ?? {};
+    const renderState = planet.renderState ?? {};
+    const pollution = renderState.pollution ?? 0;
+    const hazard = renderState.hazard ?? 0;
+    const waterRatio = renderState.waterRatio ?? THREE.MathUtils.clamp((environment.water ?? 0) / 10, 0, 1);
+    const livability = THREE.MathUtils.clamp(
+      ((environment.lifePotential ?? 0) / 10) * 0.44 +
+        ((environment.water ?? 0) / 10) * 0.18 +
+        ((environment.atmosphere ?? 0) / 10) * 0.16 +
+        ((environment.magneticField ?? 0) / 10) * 0.12 +
+        (renderState.biosphere ?? 0) * 0.1 -
+        hazard * 0.22 -
+        pollution * 0.18,
+      0,
+      1,
+    );
+    const atmosphereDensity = THREE.MathUtils.clamp(profile.atmosphereDensity + pollution * 0.08, 0.08, 1);
+    const storminess = THREE.MathUtils.clamp(profile.storminess + hazard * 0.12, 0.06, 1);
+    const colors = cloneColorMap({
+      landLow: profile.colors.landLow,
+      landHigh: profile.colors.landHigh,
+      oceanDeep: profile.colors.oceanDeep,
+      oceanShallow: profile.colors.oceanShallow,
+    });
+    const aridBlend = 1 - waterRatio;
+    colors.oceanDeep.lerp(colors.landLow, aridBlend * 0.82);
+    colors.oceanShallow.lerp(colors.landHigh, aridBlend * 0.66);
+    colors.oceanDeep.lerp(new THREE.Color("#0d3f7a"), waterRatio * 0.32);
+    colors.oceanShallow.lerp(new THREE.Color("#39a8ff"), waterRatio * 0.36);
+    colors.landLow.lerp(new THREE.Color("#326c3b"), (renderState.biosphere ?? 0) * waterRatio * 0.24);
+    colors.landHigh.lerp(new THREE.Color("#8f7a55"), aridBlend * 0.22);
+    const atmosphereColor = new THREE.Color(profile.colors.atmosphere)
+      .lerp(new THREE.Color("#c87946"), hazard * 0.26 + pollution * 0.12)
+      .lerp(new THREE.Color("#89ecff"), livability * 0.52)
+      .lerp(new THREE.Color("#d9fbff"), livability * 0.18);
+    const oceanLevel =
+      profile.gasGiant > 0.5
+        ? profile.oceanLevel
+        : THREE.MathUtils.clamp(0.8 - waterRatio * 0.56, 0.24, 0.8);
+
+    return {
+      surface: {
+        uSurfaceScale: profile.surfaceScale,
+        uMountainScale: profile.mountainScale,
+        uOceanLevel: oceanLevel,
+        uAtmosphereDensity: atmosphereDensity,
+        uDryness: profile.dryness,
+        uIceAmount: profile.iceAmount,
+        uBanding: profile.banding,
+        uStorminess: storminess,
+        uGasGiant: profile.gasGiant,
+        uRoughness: profile.roughness,
+        uBiosphere: renderState.biosphere ?? 0,
+        uHazard: hazard,
+        uCityLights: renderState.cityLights ?? 0,
+        uPollution: pollution,
+      },
+      clouds: {
+        uCloudDensity: THREE.MathUtils.clamp(profile.cloudDensity + hazard * 0.08 + pollution * 0.12, 0.02, 0.92),
+        uStorminess: storminess,
+        uAtmosphereDensity: atmosphereDensity,
+        uGasGiant: profile.gasGiant,
+        uPollution: pollution,
+      },
+      atmosphere: {
+        uColor: atmosphereColor,
+        uDensity: THREE.MathUtils.clamp(atmosphereDensity + (renderState.aurora ?? 0) * 0.12, 0.08, 1.1),
+        uAura: renderState.aurora ?? 0,
+        uPollution: pollution,
+      },
+      colors,
+      backgroundColor: new THREE.Color(SYSTEM_BACKGROUND_COLOR),
+      fogColor: new THREE.Color(profile.theme.backgroundBottom),
+      artifacts: {
+        orbitalTier: renderState.orbitalTier ?? 0,
+        orbitalTraffic: renderState.orbitalTraffic ?? 0,
+      },
+    };
+  }
+
+  applyDetailRenderProfile(targetProfile, { immediate = false } = {}) {
+    if (!targetProfile) {
+      return;
+    }
+
+    this.detailRenderTargets = targetProfile;
+    if (!immediate) {
+      return;
+    }
+
+    Object.entries(targetProfile.surface).forEach(([key, value]) => {
+      this.detailUniforms[key].value = value;
+    });
+    Object.entries(targetProfile.clouds).forEach(([key, value]) => {
+      this.detailCloudUniforms[key].value = value;
+    });
+    this.detailAtmosphereMaterial.uniforms.uColor.value.copy(targetProfile.atmosphere.uColor);
+    this.detailAtmosphereMaterial.uniforms.uDensity.value = targetProfile.atmosphere.uDensity;
+    this.detailAtmosphereMaterial.uniforms.uAura.value = targetProfile.atmosphere.uAura;
+    this.detailAtmosphereMaterial.uniforms.uPollution.value = targetProfile.atmosphere.uPollution;
+    this.detailUniforms.uLandLow.value.copy(targetProfile.colors.landLow);
+    this.detailUniforms.uLandHigh.value.copy(targetProfile.colors.landHigh);
+    this.detailUniforms.uOceanDeep.value.copy(targetProfile.colors.oceanDeep);
+    this.detailUniforms.uOceanShallow.value.copy(targetProfile.colors.oceanShallow);
+    this.detailBackgroundColor.copy(targetProfile.backgroundColor);
+    this.scene.fog.color.copy(targetProfile.fogColor);
+    if (this.scene.background?.isColor) {
+      this.scene.background.copy(this.detailBackgroundColor);
+    }
+    if (this.mode === "planet") {
+      this.renderer.setClearColor(this.detailBackgroundColor, 1);
+    }
+  }
+
+  updateDetailRenderProfile(alpha = 0.1) {
+    if (!this.detailRenderTargets) {
+      return;
+    }
+
+    Object.entries(this.detailRenderTargets.surface).forEach(([key, value]) => {
+      this.detailUniforms[key].value = THREE.MathUtils.lerp(this.detailUniforms[key].value, value, alpha);
+    });
+    Object.entries(this.detailRenderTargets.clouds).forEach(([key, value]) => {
+      this.detailCloudUniforms[key].value = THREE.MathUtils.lerp(this.detailCloudUniforms[key].value, value, alpha);
+    });
+    this.detailAtmosphereMaterial.uniforms.uDensity.value = THREE.MathUtils.lerp(
+      this.detailAtmosphereMaterial.uniforms.uDensity.value,
+      this.detailRenderTargets.atmosphere.uDensity,
+      alpha,
+    );
+    this.detailAtmosphereMaterial.uniforms.uAura.value = THREE.MathUtils.lerp(
+      this.detailAtmosphereMaterial.uniforms.uAura.value,
+      this.detailRenderTargets.atmosphere.uAura,
+      alpha,
+    );
+    this.detailAtmosphereMaterial.uniforms.uPollution.value = THREE.MathUtils.lerp(
+      this.detailAtmosphereMaterial.uniforms.uPollution.value,
+      this.detailRenderTargets.atmosphere.uPollution,
+      alpha,
+    );
+    this.detailAtmosphereMaterial.uniforms.uColor.value.lerp(this.detailRenderTargets.atmosphere.uColor, alpha);
+    this.detailUniforms.uLandLow.value.lerp(this.detailRenderTargets.colors.landLow, alpha);
+    this.detailUniforms.uLandHigh.value.lerp(this.detailRenderTargets.colors.landHigh, alpha);
+    this.detailUniforms.uOceanDeep.value.lerp(this.detailRenderTargets.colors.oceanDeep, alpha);
+    this.detailUniforms.uOceanShallow.value.lerp(this.detailRenderTargets.colors.oceanShallow, alpha);
+    this.detailBackgroundColor.lerp(this.detailRenderTargets.backgroundColor, alpha);
+    this.scene.fog.color.lerp(this.detailRenderTargets.fogColor, alpha);
+    if (this.scene.background?.isColor) {
+      this.scene.background.copy(this.detailBackgroundColor);
+    }
+    if (this.mode === "planet") {
+      this.renderer.setClearColor(this.detailBackgroundColor, 1);
+    }
+  }
+
+  updateOverviewPlanetVisual(record, system, planet) {
+    if (!record || !planet) {
+      return;
+    }
+
+    const nextTexture = createOverviewPlanetTexture(system.inputSeed, planet);
+    if (record.planetMesh.material.map) {
+      record.planetMesh.material.map.dispose();
+    }
+    record.planetMesh.material.map = nextTexture;
+    record.planetMesh.material.emissive.set(planet.visuals.colors.landLow);
+    record.planetMesh.material.emissiveIntensity = planet.kind.includes("giant") ? 0.015 : 0;
+    record.planetMesh.material.needsUpdate = true;
+  }
+
+  clearDetailArtifacts() {
+    this.detailArtificialRecords = [];
+    this.detailArtifactSignature = "";
+    while (this.detailArtificialGroup.children.length) {
+      const child = this.detailArtificialGroup.children[this.detailArtificialGroup.children.length - 1];
+      this.detailArtificialGroup.remove(child);
+    }
+  }
+
+  createOrbitalCraftMesh(colorHex, scale) {
+    const craft = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(scale * 1.1, scale * 0.45, scale * 0.45),
+      new THREE.MeshBasicMaterial({ color: colorHex }),
+    );
+    const leftPanel = new THREE.Mesh(
+      new THREE.BoxGeometry(scale * 0.7, scale * 0.08, scale * 0.34),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(colorHex).offsetHSL(0.05, 0.08, 0.12) }),
+    );
+    const rightPanel = leftPanel.clone();
+    leftPanel.position.x = -scale * 0.92;
+    rightPanel.position.x = scale * 0.92;
+    craft.add(body, leftPanel, rightPanel);
+    return craft;
+  }
+
+  rebuildDetailArtifacts(planet, artifactProfile = null) {
+    this.clearDetailArtifacts();
+    const tier = artifactProfile?.orbitalTier ?? 0;
+    const traffic = artifactProfile?.orbitalTraffic ?? 0;
+    if (tier <= 0 || traffic <= 0.06) {
+      return;
+    }
+
+    const count = Math.max(2, tier * 2 + Math.round(traffic * 4));
+    const rand = createPRNG(`artifacts:${planet.name}:${tier}:${count}`);
+    this.detailArtifactSignature = `${tier}:${Math.round(traffic * 100)}`;
+
+    for (let index = 0; index < count; index += 1) {
+      const orbitRadius = 2.08 + (index % Math.max(2, tier + 1)) * 0.22 + rand() * 0.12;
+      const orbitTilt = -18 + rand() * 36;
+      const orbitNode = rand() * 360;
+      const orbitArgs = rand() * 360;
+      const elements = {
+        inclinationDeg: orbitTilt,
+        ascendingNodeDeg: orbitNode,
+        argumentPeriapsisDeg: orbitArgs,
+      };
+      if (index < Math.min(5, count)) {
+        const orbitLine = createOrbitLine(orbitRadius, 0.01 + rand() * 0.02, elements, new THREE.Color("#8bdcff"), 0.08 + traffic * 0.08);
+        this.detailArtificialGroup.add(orbitLine);
+      }
+      const anchor = new THREE.Group();
+      this.detailArtificialGroup.add(anchor);
+      const craftScale = 0.06 + tier * 0.012 + rand() * 0.012;
+      const craft = this.createOrbitalCraftMesh(index % 3 === 0 ? "#ffd682" : "#92d7ff", craftScale);
+      anchor.add(craft);
+      this.detailArtificialRecords.push({
+        anchor,
+        craft,
+        semiMajorAxis: orbitRadius,
+        eccentricity: 0.01 + rand() * 0.02,
+        phase: rand() * TAU,
+        displayPeriodSeconds: 12 + orbitRadius * 3.6 - traffic * 2,
+        elements,
+        spinSpeed: 0.02 + rand() * 0.015,
+      });
+    }
   }
 
   clearDetailSatellites() {
@@ -754,6 +1019,8 @@ export class StarSystemRenderer {
       return;
     }
 
+    const previousPlanetName = this.focusPlanet?.name ?? "";
+    const focusChanged = previousPlanetName !== planet.name;
     this.focusPlanet = planet;
     const starColor = new THREE.Color(system.star.lightColor);
     this.sunLight.color.copy(starColor);
@@ -763,41 +1030,27 @@ export class StarSystemRenderer {
     }
 
     const seedRand = createPRNG(`${system.inputSeed}:${planet.name}:${hashSeed(planet.name)}`);
-    const profile = planet.visuals;
+    const detailRenderProfile = this.buildDetailRenderProfile(planet);
+    const artifactSignature = `${detailRenderProfile.artifacts.orbitalTier}:${Math.round(detailRenderProfile.artifacts.orbitalTraffic * 100)}`;
 
     this.detailUniforms.uSeed.value.set(seedRand(), seedRand(), seedRand(), seedRand());
-    this.detailUniforms.uSurfaceScale.value = profile.surfaceScale;
-    this.detailUniforms.uMountainScale.value = profile.mountainScale;
-    this.detailUniforms.uOceanLevel.value = profile.oceanLevel;
-    this.detailUniforms.uAtmosphereDensity.value = profile.atmosphereDensity;
-    this.detailUniforms.uDryness.value = profile.dryness;
-    this.detailUniforms.uIceAmount.value = profile.iceAmount;
-    this.detailUniforms.uBanding.value = profile.banding;
-    this.detailUniforms.uStorminess.value = profile.storminess;
-    this.detailUniforms.uGasGiant.value = profile.gasGiant;
-    this.detailUniforms.uRoughness.value = profile.roughness;
-    this.detailUniforms.uLandLow.value.set(profile.colors.landLow);
-    this.detailUniforms.uLandHigh.value.set(profile.colors.landHigh);
-    this.detailUniforms.uOceanDeep.value.set(profile.colors.oceanDeep);
-    this.detailUniforms.uOceanShallow.value.set(profile.colors.oceanShallow);
-    this.detailAtmosphereMaterial.uniforms.uColor.value.set(profile.colors.atmosphere);
-    this.detailAtmosphereMaterial.uniforms.uDensity.value = profile.atmosphereDensity;
     this.detailAtmosphereMaterial.uniforms.uLightDir.value.copy(this.sunLight.position).normalize();
     this.detailUniforms.uLightDir.value.copy(this.sunLight.position).normalize();
 
     this.detailCloudUniforms.uSeed.value.set(seedRand(), seedRand(), seedRand(), seedRand());
-    this.detailCloudUniforms.uCloudDensity.value = profile.cloudDensity;
-    this.detailCloudUniforms.uStorminess.value = profile.storminess;
-    this.detailCloudUniforms.uAtmosphereDensity.value = profile.atmosphereDensity;
-    this.detailCloudUniforms.uGasGiant.value = profile.gasGiant;
-    this.detailBackgroundColor = new THREE.Color(SYSTEM_BACKGROUND_COLOR);
-    if (this.mode === "planet") {
-      this.scene.background = this.detailBackgroundColor.clone();
-      this.renderer.setClearColor(this.detailBackgroundColor, 1);
+    this.applyDetailRenderProfile(detailRenderProfile, { immediate: focusChanged });
+    if (focusChanged) {
+      this.detailPlanetGroup.rotation.z = THREE.MathUtils.degToRad(planet.axialTiltDeg ?? 0);
+      this.rebuildDetailSatellites(system, planet);
     }
-    this.scene.fog.color = new THREE.Color(profile.theme.backgroundBottom);
-    this.detailPlanetGroup.rotation.z = THREE.MathUtils.degToRad(planet.axialTiltDeg ?? 0);
-    this.rebuildDetailSatellites(system, planet);
+    if (focusChanged || this.detailArtifactSignature !== artifactSignature) {
+      this.rebuildDetailArtifacts(planet, detailRenderProfile.artifacts);
+    }
+
+    const overviewRecord = this.bodyRecords.find((record) => record.planetIndex === planet.index);
+    if (overviewRecord) {
+      this.updateOverviewPlanetVisual(overviewRecord, system, planet);
+    }
   }
 
   rebuildDetailSatellites(system, planet) {
@@ -884,6 +1137,8 @@ export class StarSystemRenderer {
     if (isSystem) {
       this.scene.background = new THREE.Color(SYSTEM_BACKGROUND_COLOR);
       this.renderer.setClearColor(SYSTEM_BACKGROUND_COLOR, 1);
+      this.starfield.material.size = 0.12;
+      this.starfield.material.opacity = 0.9;
       this.camera.position.set(0, 24, 32);
       this.controls.target.set(0, 0, 0);
       this.controls.minDistance = 12;
@@ -894,6 +1149,8 @@ export class StarSystemRenderer {
       const detailBackground = this.detailBackgroundColor?.clone?.() ?? new THREE.Color(SYSTEM_BACKGROUND_COLOR);
       this.scene.background = detailBackground;
       this.renderer.setClearColor(detailBackground, 1);
+      this.starfield.material.size = 0.18;
+      this.starfield.material.opacity = 1;
       this.camera.position.set(0, 1.1, 5.6);
       this.controls.target.set(0, 0, 0);
       this.controls.minDistance = 2.4;
@@ -902,6 +1159,7 @@ export class StarSystemRenderer {
       this.controls.maxPolarAngle = Math.PI - 0.3;
     }
 
+    this.starfield.material.needsUpdate = true;
     this.controls.update();
   }
 
@@ -1377,6 +1635,7 @@ export class StarSystemRenderer {
       material.uniforms.uTime.value = elapsed;
       material.uniforms.uLightDir.value.copy(this.sunLight.position).normalize();
     });
+    this.updateDetailRenderProfile();
     this.detailPlanetGroup.rotation.y += 0.0018;
     this.detailCloudMesh.rotation.y += 0.0012;
     this.detailCloudMesh.rotation.x = Math.sin(elapsed * 0.08) * 0.04;
@@ -1389,6 +1648,17 @@ export class StarSystemRenderer {
       );
       moon.anchor.position.copy(moonPosition);
       moon.mesh.rotation.y += 0.01;
+    });
+    this.detailArtificialRecords.forEach((record) => {
+      const craftPosition = positionOnOrbit(
+        record.semiMajorAxis,
+        record.eccentricity,
+        record.phase + (elapsed / record.displayPeriodSeconds) * TAU,
+        record.elements,
+      );
+      record.anchor.position.copy(craftPosition);
+      record.craft.rotation.y += record.spinSpeed;
+      record.craft.rotation.z = Math.sin(elapsed * 1.1 + record.phase) * 0.12;
     });
     this.controls.update();
     this.renderer.render(this.scene, this.camera);

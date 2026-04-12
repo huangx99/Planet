@@ -422,6 +422,10 @@ function createMoonProfiles(systemSeed, planet, orbitalConstraints) {
 }
 
 function chooseOccupiedPlanetIndex(system, systemSeed) {
+  if (system.mode === "solar") {
+    return system.planets.find((planet) => planet.name === "地球")?.index ?? 2;
+  }
+
   const rand = createPRNG(`occupied:${systemSeed}`);
   const candidates = system.planets.filter((planet) => !planet.kind.includes("giant"));
   const pool = candidates.length ? candidates : system.planets;

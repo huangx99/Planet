@@ -2,9 +2,16 @@ import { buildParameterGuideTooltip } from "../domain/gameplay/parameterGuides.j
 import { buildGameplayTextTooltip, getGameplayGlossaryTooltip } from "../domain/gameplay/glossary.js";
 import { renderDonutChartSvg, renderTrendChartSvg } from "./gameplayCharts.js";
 
+function normalizeDisplayNumber(value, digits = 1) {
+  const factor = 10 ** digits;
+  const normalized = Math.round((Number(value) + Number.EPSILON) * factor) / factor;
+  return Object.is(normalized, -0) ? 0 : normalized;
+}
+
 function formatSigned(value, unit = "") {
-  const prefix = value > 0 ? "+" : "";
-  return `${prefix}${value}${unit}`;
+  const normalized = normalizeDisplayNumber(value, 1);
+  const prefix = normalized > 0 ? "+" : "";
+  return `${prefix}${normalized}${unit}`;
 }
 
 function planetTagClass(kind) {
@@ -48,11 +55,56 @@ function tooltipChip(label, tooltip, className = "") {
 }
 
 function previewDeltaLabel(delta, unit = "") {
-  if (Math.abs(delta) < 0.1) {
+  const normalized = normalizeDisplayNumber(delta, 1);
+  if (Math.abs(normalized) < 0.1) {
     return "≈ 0";
   }
-  const prefix = delta > 0 ? "+" : "";
-  return `${prefix}${delta}${unit}`;
+  const prefix = normalized > 0 ? "+" : "";
+  return `${prefix}${normalized}${unit}`;
+}
+
+function clampValue(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function actionSourceClass(sourceKey) {
+  return {
+    planet: "source-planet",
+    environment: "source-environment",
+    evolution: "source-evolution",
+    lineage: "source-lineage",
+    civilization: "source-civilization",
+  }[sourceKey] ?? "source-world";
+}
+
+function effectLabel(key) {
+  return {
+    temperatureC: "温度",
+    water: "水量",
+    atmosphere: "大气",
+    geology: "地质",
+    magneticField: "磁场",
+    lifePotential: "生机",
+  }[key] ?? key;
+}
+
+function effectUnit(key) {
+  return key === "temperatureC" ? "°C" : "";
+}
+
+function renderActionEffectChips(action) {
+  return Object.entries(action?.effects ?? {})
+    .filter(([, value]) => Math.abs(value) >= 0.1)
+    .sort((left, right) => Math.abs(right[1]) - Math.abs(left[1]))
+    .slice(0, 3)
+    .map(
+      ([key, value]) => `
+        <span class="action-effect-chip ${value > 0 ? "is-positive" : "is-negative"}">
+          ${effectLabel(key)} ${previewDeltaLabel(value, effectUnit(key))}
+        </span>
+      `,
+    )
+    .join("");
 }
 
 function renderParameterGuide(guide) {
@@ -70,9 +122,7 @@ function renderParameterGuide(guide) {
             class="parameter-guide-ideal-zone"
             style="left:${guide.idealStartPercent}%; width:${idealWidth}%"
           ></span>
-          <span class="parameter-guide-marker" style="left:${guide.currentPercent}%">
-            <span class="parameter-guide-marker-label">当前</span>
-          </span>
+          <span class="parameter-guide-marker" style="left:${guide.currentPercent}%"></span>
         </div>
         <div class="parameter-guide-axis">
           ${guide.scaleTicks
@@ -89,9 +139,312 @@ function renderParameterGuide(guide) {
       </div>
       <div class="parameter-guide-meta">
         <span class="parameter-guide-status">${guide.statusLabel}</span>
-        <span class="parameter-guide-target">绿色区 = 平衡带</span>
+        <span class="parameter-guide-target">${guide.zoneLabel ?? "绿色区 = 平衡带"}</span>
       </div>
     </article>
+  `;
+}
+
+function lineageNodeSize(population, maxPopulation, densityFactor = 1) {
+  const ratio = maxPopulation > 0 ? Math.sqrt((population ?? 0) / maxPopulation) : 0;
+  return Math.round(clampValue((44 + ratio * 48) * densityFactor, 40, 108));
+}
+
+function sortLineageTreeEntries(entries, descendantsById) {
+  return [...entries].sort(
+    (left, right) =>
+      (descendantsById.get(right.id) ?? 0) - (descendantsById.get(left.id) ?? 0) ||
+      (right.population ?? 0) - (left.population ?? 0) ||
+      (right.evolutionLevel ?? 0) - (left.evolutionLevel ?? 0),
+  );
+}
+
+function buildLineageTreeLayout(lineages) {
+  const ROOT_ID = "__root__";
+  const maxPopulation = Math.max(...lineages.map((lineage) => lineage.population ?? 0), 1);
+  const densityFactor = lineages.length >= 100 ? 0.66 : lineages.length >= 64 ? 0.8 : 1;
+  const byId = new Map(lineages.map((lineage) => [lineage.id, lineage]));
+  const childrenByParent = new Map([[ROOT_ID, []]]);
+  lineages.forEach((lineage) => {
+    childrenByParent.set(lineage.id, []);
+  });
+  lineages.forEach((lineage) => {
+    const parentId = lineage.ancestorId && byId.has(lineage.ancestorId) ? lineage.ancestorId : ROOT_ID;
+    childrenByParent.get(parentId)?.push(lineage);
+  });
+
+  const descendantsById = new Map();
+  const countDescendants = (lineageId) => {
+    const children = childrenByParent.get(lineageId) ?? [];
+    const count = children.reduce((sum, child) => sum + 1 + countDescendants(child.id), 0);
+    descendantsById.set(lineageId, count);
+    return count;
+  };
+  countDescendants(ROOT_ID);
+  const positions = new Map();
+  let maxDepth = 1;
+  const roots = sortLineageTreeEntries(childrenByParent.get(ROOT_ID) ?? [], descendantsById);
+  const radiusStep = Math.round(146 * densityFactor + 34 + Math.sqrt(lineages.length) * 7);
+  const outerRadius = Math.max(260, (Math.max(2, Math.max(...lineages.map((lineage) => lineage.evolutionLevel ?? 0), 1) + 1) * radiusStep));
+  const canvasSize = Math.max(980, outerRadius * 2 + 260);
+  const rootPosition = {
+    x: canvasSize / 2,
+    y: canvasSize / 2,
+  };
+
+  const placeNode = (lineage, depth, startAngle, endAngle) => {
+    const children = sortLineageTreeEntries(childrenByParent.get(lineage.id) ?? [], descendantsById);
+    const angle = (startAngle + endAngle) / 2;
+    const radius = depth * radiusStep;
+    maxDepth = Math.max(maxDepth, depth);
+
+    positions.set(lineage.id, {
+      depth,
+      angle,
+      x: rootPosition.x + Math.cos(angle) * radius,
+      y: rootPosition.y + Math.sin(angle) * radius,
+      size: lineageNodeSize(lineage.population ?? 0, maxPopulation, densityFactor),
+    });
+
+    if (!children.length) {
+      return;
+    }
+
+    const totalWeight = children.reduce((sum, child) => sum + Math.max(1, (descendantsById.get(child.id) ?? 0) + 1), 0);
+    const paddingRatio = depth >= 3 ? 0.06 : 0.1;
+    const range = endAngle - startAngle;
+    let cursor = startAngle + range * paddingRatio * 0.5;
+    const usableRange = range * (1 - paddingRatio);
+
+    children.forEach((child) => {
+      const weight = Math.max(1, (descendantsById.get(child.id) ?? 0) + 1);
+      const childRange = usableRange * (weight / totalWeight);
+      placeNode(child, depth + 1, cursor, cursor + childRange);
+      cursor += childRange;
+    });
+  };
+
+  if (roots.length) {
+    const totalWeight = roots.reduce((sum, lineage) => sum + Math.max(1, (descendantsById.get(lineage.id) ?? 0) + 1), 0);
+    let cursor = -Math.PI / 2;
+    roots.forEach((lineage) => {
+      const weight = Math.max(1, (descendantsById.get(lineage.id) ?? 0) + 1);
+      const span = (Math.PI * 2 * weight) / totalWeight;
+      placeNode(lineage, 1, cursor, cursor + span);
+      cursor += span;
+    });
+  }
+
+  const positionedEntries = [...positions.entries()].map(([id, value]) => ({ id, ...value }));
+  const depthCounts = positionedEntries.reduce((map, entry) => {
+    map.set(entry.depth, (map.get(entry.depth) ?? 0) + 1);
+    return map;
+  }, new Map());
+
+  positionedEntries
+    .sort((left, right) => left.depth - right.depth || left.angle - right.angle)
+    .forEach((entry, index, entries) => {
+      const sameDepthEntries = entries.filter((candidate) => candidate.depth === entry.depth);
+      const laneCount = Math.min(4, Math.max(1, Math.ceil((depthCounts.get(entry.depth) ?? 1) / 10)));
+      const laneIndex = sameDepthEntries.findIndex((candidate) => candidate.id === entry.id) % laneCount;
+      const centeredLane = laneIndex - (laneCount - 1) / 2;
+      const laneOffset = centeredLane * (26 + laneCount * 8);
+      const adjustedRadius = entry.depth * radiusStep + laneOffset;
+      positions.set(entry.id, {
+        ...positions.get(entry.id),
+        x: rootPosition.x + Math.cos(entry.angle) * adjustedRadius,
+        y: rootPosition.y + Math.sin(entry.angle) * adjustedRadius,
+      });
+    });
+
+  const nodes = lineages
+    .map((lineage) => ({
+      lineage,
+      ...(positions.get(lineage.id) ?? {
+        depth: 1,
+        angle: 0,
+        x: rootPosition.x + radiusStep,
+        y: rootPosition.y,
+        size: 64,
+      }),
+    }))
+    .sort(
+      (left, right) =>
+        left.depth - right.depth ||
+        left.angle - right.angle ||
+        (right.lineage.population ?? 0) - (left.lineage.population ?? 0),
+    );
+  const nodeById = Object.fromEntries(nodes.map((node) => [node.lineage.id, node]));
+  const lines = nodes.map((node) => {
+    const ancestor = node.lineage.ancestorId ? nodeById[node.lineage.ancestorId] ?? null : null;
+    const rawSourceX = ancestor ? ancestor.x : rootPosition.x;
+    const rawSourceY = ancestor ? ancestor.y : rootPosition.y;
+    const rawTargetX = node.x;
+    const rawTargetY = node.y;
+    const dx = rawTargetX - rawSourceX;
+    const dy = rawTargetY - rawSourceY;
+    const distance = Math.max(Math.hypot(dx, dy), 1);
+    const sourceRadius = ancestor ? ancestor.size / 2 : 56;
+    const targetRadius = node.size / 2;
+    const sourceX = rawSourceX + (dx / distance) * sourceRadius;
+    const sourceY = rawSourceY + (dy / distance) * sourceRadius;
+    const targetX = rawTargetX - (dx / distance) * targetRadius;
+    const targetY = rawTargetY - (dy / distance) * targetRadius;
+    return {
+      id: node.lineage.id,
+      sourceX,
+      sourceY,
+      targetX,
+      targetY,
+      linked: Boolean(ancestor),
+    };
+  });
+
+  return {
+    nodes,
+    lines,
+    maxPopulation,
+    width: canvasSize,
+    height: canvasSize,
+    rootPosition,
+    densityFactor,
+    depthLabel: maxDepth,
+  };
+}
+
+function renderEvolutionRoute(lineage) {
+  if (!lineage?.evolutionPath?.length) {
+    return `<article class="constellation-route-empty">当前仍在生命萌芽阶段，路线还没有真正锁定。</article>`;
+  }
+
+  return lineage.evolutionPath
+    .map(
+      (node, index) => `
+        <article class="constellation-route-step ${index + 1 === (lineage.evolutionLevel ?? 0) ? "is-current" : ""}">
+          <span>L${index + 1}</span>
+          <strong>${node.name}</strong>
+          <em>${node.formLabel}</em>
+        </article>
+      `,
+    )
+    .join("");
+}
+
+function renderEvolutionTreeModal(lineages, selectedLineage) {
+  if (!selectedLineage || !lineages?.length) {
+    return "";
+  }
+
+  const { nodes, lines, width, height, rootPosition, depthLabel } = buildLineageTreeLayout(lineages);
+  const totalPopulation = lineages.reduce((sum, lineage) => sum + (lineage.population ?? 0), 0);
+
+  return `
+    <div class="evolution-modal-layout">
+      <section class="constellation-stage">
+        <div class="evolution-modal-copy">
+          <p class="eyebrow">Species Tree</p>
+          <h3>母星现存物种图谱</h3>
+          <p>所有现存物种以共同祖先为中心，沿谱系向外放射。圆越大代表当前种群越大，越外层代表分化和进化越深。</p>
+          <p>当前共 <strong>${lineages.length}</strong> 种现存物种，累计种群 <strong>${totalPopulation}</strong>，最深分化 <strong>${depthLabel}</strong> 层。</p>
+        </div>
+        <div class="constellation-canvas">
+          <div class="constellation-toolbar">
+            <button class="constellation-zoom-button" type="button" data-zoom-action="out">缩小</button>
+            <button class="constellation-zoom-button" type="button" data-zoom-action="reset">适配</button>
+            <button class="constellation-zoom-button" type="button" data-zoom-action="in">放大</button>
+            <span class="constellation-toolbar-tip">滚轮缩放，拖拽平移</span>
+          </div>
+          <div class="constellation-viewport" data-width="${width}" data-height="${height}">
+          <div class="constellation-surface" style="width:${width}px; height:${height}px" data-width="${width}" data-height="${height}">
+          <svg class="constellation-links" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
+            ${lines
+              .map(
+                (line) => `
+                  <path
+                    class="constellation-link ${line.id === selectedLineage.id ? "is-selected" : ""} ${line.linked ? "is-descendant" : "is-root"}"
+                    d="M ${line.sourceX} ${line.sourceY} Q ${(line.sourceX + line.targetX) / 2} ${(line.sourceY + line.targetY) / 2}, ${line.targetX} ${line.targetY}"
+                  ></path>
+                `,
+              )
+              .join("")}
+          </svg>
+          <div class="constellation-core" style="left:${rootPosition.x}px; top:${rootPosition.y}px">
+            <strong>生命萌芽</strong>
+            <span>共同祖先</span>
+          </div>
+          ${nodes
+            .map(
+              ({ lineage, x, y, size, depth }) => `
+                <button
+                  class="constellation-node ${lineage.id === selectedLineage.id ? "is-selected" : ""} ${lineage.driftPenalty >= 0.5 || lineage.foodChainLabel === "失衡" || lineage.foodChainLabel === "崩解" ? "is-warning" : ""}"
+                  type="button"
+                  data-lineage-id="${lineage.id}"
+                  style="left:${x}px; top:${y}px; width:${size}px; height:${size}px"
+                >
+                  <span class="constellation-node-name">${lineage.name}</span>
+                  <span class="constellation-node-meta">L${lineage.evolutionLevel ?? 0} · ${lineage.population ?? 0}</span>
+                  <span class="constellation-node-depth">D${depth}</span>
+                </button>
+              `,
+            )
+            .join("")}
+          </div>
+          </div>
+        </div>
+      </section>
+      <aside class="constellation-detail">
+        <div class="constellation-detail-head">
+          <p class="eyebrow">Species Intel</p>
+          <h3>${selectedLineage.name}</h3>
+          <span>${selectedLineage.formLabel ?? selectedLineage.roleLabel} · ${selectedLineage.statusLabel ?? "活动中"}</span>
+        </div>
+        <p class="constellation-detail-copy">${selectedLineage.speciesSummary ?? selectedLineage.evolutionSummary ?? "这条谱系会继续在环境压力下分化。"} ${selectedLineage.formSummary ?? ""}</p>
+        <div class="constellation-stat-grid">
+          <article><span>种群</span><strong>${selectedLineage.population ?? 0}</strong></article>
+          <article><span>生态位</span><strong>${selectedLineage.nicheLabel ?? selectedLineage.nicheKey}</strong></article>
+          <article><span>食物链</span><strong>${selectedLineage.trophicRoleLabel ?? "未入网"}</strong></article>
+          <article><span>当前路线</span><strong>${selectedLineage.evolutionBranchLabel ?? "生命萌芽"}${(selectedLineage.evolutionLevel ?? 0) > 0 ? ` L${selectedLineage.evolutionLevel}` : ""}</strong></article>
+        </div>
+        <div class="constellation-detail-section">
+          <strong>当前状态</strong>
+          <p>种群趋势：${selectedLineage.populationTrendLabel ?? "基本持平"} · ${selectedLineage.extinctionRiskLabel ?? "种群稳定"}</p>
+          <p>环境偏移：${selectedLineage.driftLabel ?? "环境匹配"} · ${selectedLineage.driftSummary ?? "当前环境仍接近孕育时的生境。"}</p>
+          <p>食物网：${selectedLineage.foodChainLabel ?? "基本平衡"} · ${selectedLineage.foodChainSummary ?? "这条谱系还没有进入完整食物链。"}</p>
+          <p>${selectedLineage.birthEnvironment ? `孕育记录：T${selectedLineage.birthTurn} · ${selectedLineage.birthStageLabel} · ${selectedLineage.birthEnvironmentLabel}` : "孕育记录：仍未形成稳定生境。"}${selectedLineage.ancestorName ? ` · 由 ${selectedLineage.ancestorName} 分化` : ""}</p>
+        </div>
+        <div class="constellation-detail-section">
+          <strong>环境适应</strong>
+          <p>${selectedLineage.adaptationSummary ?? "尚未形成明确环境适应。"}</p>
+          <p>${selectedLineage.adaptationRecentSummary ?? "最近尚未发生定向适应跃迁。"}</p>
+          <div class="constellation-adaptation-list">
+            ${(selectedLineage.adaptationTopEntries ?? [])
+              .map(
+                (entry) => `
+                  <article>
+                    <span>${effectLabel(entry.key)}</span>
+                    <strong>${entry.value} 级</strong>
+                  </article>
+                `,
+              )
+              .join("")}
+          </div>
+        </div>
+        <div class="constellation-detail-section">
+          <strong>进化路线</strong>
+          <div class="constellation-route">
+            ${renderEvolutionRoute(selectedLineage)}
+          </div>
+        </div>
+        <div class="lineage-tags constellation-tags">
+          ${tooltipChip(selectedLineage.roleLabel, getGameplayGlossaryTooltip("lineageRole", selectedLineage.roleKey))}
+          ${tooltipChip(selectedLineage.stageLabel, getGameplayGlossaryTooltip("lineageStage", selectedLineage.stageLabel))}
+          ${tooltipChip(selectedLineage.trophicRoleLabel ?? "未入网", buildGameplayTextTooltip(selectedLineage.foodChainSummary ?? ""))}
+          ${selectedLineage.traits
+            .map((trait) => tooltipChip(trait, getGameplayGlossaryTooltip("trait", trait)))
+            .join("")}
+        </div>
+      </aside>
+    </div>
   `;
 }
 
@@ -211,6 +564,9 @@ export class AppView {
     this.actionConfirm = this.rootElement.querySelector("#action-confirm");
     this.feedbackTrackers = this.rootElement.querySelector("#feedback-trackers");
     this.feedbackList = this.rootElement.querySelector("#feedback-list");
+    this.evolutionModal = this.rootElement.querySelector("#evolution-modal");
+    this.evolutionModalClose = this.rootElement.querySelector("#evolution-modal-close");
+    this.evolutionModalContent = this.rootElement.querySelector("#evolution-modal-content");
     this.systemCard = this.rootElement.querySelector("#system-card");
     this.planetCard = this.rootElement.querySelector("#planet-card");
     this.systemName = this.rootElement.querySelector("#system-name");
@@ -223,6 +579,19 @@ export class AppView {
     this.drawerToggle = this.rootElement.querySelector("#drawer-toggle");
     this.drawerToggleState = this.rootElement.querySelector(".drawer-toggle-state");
     this.mobileMediaQuery = window.matchMedia("(max-width: 760px), ((max-height: 520px) and (orientation: landscape))");
+    this.evolutionCanvasView = {
+      scale: 1,
+      minScale: 0.18,
+      maxScale: 3.2,
+      offsetX: 0,
+      offsetY: 0,
+      initialized: false,
+      dragging: false,
+      dragStartX: 0,
+      dragStartY: 0,
+      dragOffsetX: 0,
+      dragOffsetY: 0,
+    };
     this.setSessionStarted(false);
     this.setPanelOpen(!this.mobileMediaQuery.matches);
   }
@@ -447,19 +816,14 @@ export class AppView {
           <div class="viewport-corners">
             <span></span><span></span><span></span><span></span>
           </div>
-          <div class="viewport-status">
-            <span>ORBITS ONLINE</span>
-            <span>RINGS ONLINE</span>
-            <span>SATELLITES ONLINE</span>
-          </div>
 
           <section class="action-dock">
             <header class="action-head">
               <div class="action-head-copy">
                 <p class="eyebrow">Planetary Actions</p>
-                <span id="action-meta">每回合选择一项影响玩家母星</span>
+                <span id="action-meta">当前星球、环境与生物会共同发出 5 张世界响应卡</span>
               </div>
-              <span id="action-generator" class="action-generator">程序化组合</span>
+              <span id="action-generator" class="action-generator">状态驱动发牌</span>
             </header>
             <section id="action-detail" class="action-detail">
               <div class="action-detail-head">
@@ -498,11 +862,18 @@ export class AppView {
             <div id="action-list" class="action-list"></div>
           </section>
         </section>
+        <section id="evolution-modal" class="evolution-modal" data-open="false" aria-hidden="true">
+          <div class="evolution-modal-backdrop" data-close-evolution="true"></div>
+          <div class="evolution-modal-panel">
+            <button id="evolution-modal-close" class="evolution-modal-close" type="button">关闭</button>
+            <div id="evolution-modal-content" class="evolution-modal-content"></div>
+          </div>
+        </section>
       </main>
     `;
   }
 
-  bindEvents({ onSubmitSeed, onRandomSeed, onSelectMode, onSelectPlanet, onSelectAction, onConfirmAction }) {
+  bindEvents({ onSubmitSeed, onRandomSeed, onSelectMode, onSelectPlanet, onSelectAction, onConfirmAction, onOpenEvolutionTree, onCloseEvolutionTree }) {
     this.applyButton.addEventListener("click", () => onSubmitSeed(this.seedInput.value));
     this.randomButton.addEventListener("click", () => onRandomSeed());
     this.seedInput.addEventListener("keydown", (event) => {
@@ -529,9 +900,93 @@ export class AppView {
 
       onSelectAction(action.dataset.actionId);
     });
+    this.worldLineages.addEventListener("click", (event) => {
+      const lineage = event.target.closest("[data-lineage-id]");
+      if (!lineage) {
+        return;
+      }
+
+      onOpenEvolutionTree(lineage.dataset.lineageId);
+    });
+    this.evolutionModalContent?.addEventListener("click", (event) => {
+      const zoomButton = event.target.closest("[data-zoom-action]");
+      if (zoomButton) {
+        const action = zoomButton.dataset.zoomAction;
+        if (action === "in") {
+          this.adjustEvolutionCanvasZoom(1.16);
+        } else if (action === "out") {
+          this.adjustEvolutionCanvasZoom(1 / 1.16);
+        } else {
+          this.fitEvolutionCanvasView(true);
+        }
+        return;
+      }
+
+      const lineage = event.target.closest("[data-lineage-id]");
+      if (!lineage) {
+        return;
+      }
+
+      onOpenEvolutionTree(lineage.dataset.lineageId);
+    });
+    this.evolutionModalContent?.addEventListener(
+      "wheel",
+      (event) => {
+        const viewport = event.target.closest(".constellation-viewport");
+        if (!viewport) {
+          return;
+        }
+        event.preventDefault();
+        this.adjustEvolutionCanvasZoom(event.deltaY < 0 ? 1.12 : 1 / 1.12, event.clientX, event.clientY);
+      },
+      { passive: false },
+    );
+    this.evolutionModalContent?.addEventListener("mousedown", (event) => {
+      const viewport = event.target.closest(".constellation-viewport");
+      if (!viewport || event.button !== 0 || event.target.closest("[data-lineage-id], [data-zoom-action]")) {
+        return;
+      }
+      this.evolutionCanvasView.dragging = true;
+      this.evolutionCanvasView.dragStartX = event.clientX;
+      this.evolutionCanvasView.dragStartY = event.clientY;
+      this.evolutionCanvasView.dragOffsetX = this.evolutionCanvasView.offsetX;
+      this.evolutionCanvasView.dragOffsetY = this.evolutionCanvasView.offsetY;
+      viewport.classList.add("is-dragging");
+      event.preventDefault();
+    });
     this.actionConfirm?.addEventListener("click", () => onConfirmAction());
+    this.evolutionModal?.addEventListener("click", (event) => {
+      if (event.target.closest("[data-close-evolution='true']")) {
+        this.evolutionCanvasView.dragging = false;
+        onCloseEvolutionTree();
+      }
+    });
+    this.evolutionModalClose?.addEventListener("click", () => onCloseEvolutionTree());
     this.drawerToggle.addEventListener("click", () => this.togglePanel());
     this.startBriefing?.addEventListener("click", () => this.seedInput.focus());
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        this.evolutionCanvasView.dragging = false;
+        onCloseEvolutionTree();
+      }
+    });
+    window.addEventListener("mousemove", (event) => {
+      if (!this.evolutionCanvasView.dragging) {
+        return;
+      }
+      this.evolutionCanvasView.offsetX = this.evolutionCanvasView.dragOffsetX + (event.clientX - this.evolutionCanvasView.dragStartX);
+      this.evolutionCanvasView.offsetY = this.evolutionCanvasView.dragOffsetY + (event.clientY - this.evolutionCanvasView.dragStartY);
+      this.applyEvolutionCanvasTransform();
+    });
+    window.addEventListener("mouseup", () => {
+      this.evolutionCanvasView.dragging = false;
+      this.evolutionModalContent?.querySelector(".constellation-viewport")?.classList.remove("is-dragging");
+    });
+    window.addEventListener("resize", () => {
+      if (this.evolutionModal?.dataset.open === "true") {
+        this.fitEvolutionCanvasView(true);
+      }
+    });
 
     const showTooltip = (target, clientX, clientY) => {
       const tooltip = target?.dataset?.tooltip;
@@ -583,6 +1038,74 @@ export class AppView {
     this.tooltipElement.classList.remove("is-visible");
   }
 
+  applyEvolutionCanvasTransform() {
+    const surface = this.evolutionModalContent?.querySelector(".constellation-surface");
+    if (!surface) {
+      return;
+    }
+
+    surface.style.transform = `translate(${this.evolutionCanvasView.offsetX}px, ${this.evolutionCanvasView.offsetY}px) scale(${this.evolutionCanvasView.scale})`;
+  }
+
+  fitEvolutionCanvasView(force = false) {
+    const viewport = this.evolutionModalContent?.querySelector(".constellation-viewport");
+    const surface = this.evolutionModalContent?.querySelector(".constellation-surface");
+    if (!viewport || !surface) {
+      return;
+    }
+
+    const width = Number(surface.dataset.width ?? 0) || surface.offsetWidth;
+    const height = Number(surface.dataset.height ?? 0) || surface.offsetHeight;
+    if (!width || !height) {
+      return;
+    }
+
+    if (!force && this.evolutionCanvasView.initialized) {
+      this.applyEvolutionCanvasTransform();
+      return;
+    }
+
+    const scale = clampValue(Math.min((viewport.clientWidth - 48) / width, (viewport.clientHeight - 48) / height), 0.16, 1.18);
+    this.evolutionCanvasView.scale = scale;
+    this.evolutionCanvasView.minScale = Math.max(0.12, scale * 0.6);
+    this.evolutionCanvasView.maxScale = Math.max(2.8, scale * 4.4);
+    this.evolutionCanvasView.offsetX = (viewport.clientWidth - width * scale) / 2;
+    this.evolutionCanvasView.offsetY = (viewport.clientHeight - height * scale) / 2;
+    this.evolutionCanvasView.initialized = true;
+    this.applyEvolutionCanvasTransform();
+  }
+
+  adjustEvolutionCanvasZoom(factor, clientX = null, clientY = null) {
+    const viewport = this.evolutionModalContent?.querySelector(".constellation-viewport");
+    const surface = this.evolutionModalContent?.querySelector(".constellation-surface");
+    if (!viewport || !surface) {
+      return;
+    }
+
+    if (!this.evolutionCanvasView.initialized) {
+      this.fitEvolutionCanvasView(true);
+    }
+
+    const previousScale = this.evolutionCanvasView.scale;
+    const nextScale = clampValue(previousScale * factor, this.evolutionCanvasView.minScale, this.evolutionCanvasView.maxScale);
+    if (Math.abs(nextScale - previousScale) < 0.001) {
+      return;
+    }
+
+    const rect = viewport.getBoundingClientRect();
+    const anchorX = clientX == null ? rect.left + rect.width / 2 : clientX;
+    const anchorY = clientY == null ? rect.top + rect.height / 2 : clientY;
+    const localX = anchorX - rect.left;
+    const localY = anchorY - rect.top;
+    const contentX = (localX - this.evolutionCanvasView.offsetX) / previousScale;
+    const contentY = (localY - this.evolutionCanvasView.offsetY) / previousScale;
+
+    this.evolutionCanvasView.scale = nextScale;
+    this.evolutionCanvasView.offsetX = localX - contentX * nextScale;
+    this.evolutionCanvasView.offsetY = localY - contentY * nextScale;
+    this.applyEvolutionCanvasTransform();
+  }
+
   getViewportElement() {
     return this.viewportElement;
   }
@@ -625,7 +1148,7 @@ export class AppView {
   }
 
   renderGameplay(gameplayState, selections = {}, preview = null) {
-    const { selectedActionId = null } = selections;
+    const { selectedActionId = null, selectedLineageId = null } = selections;
     if (!gameplayState) {
       this.gameStage.textContent = "待命";
       this.gameTurn.textContent = "-";
@@ -681,13 +1204,19 @@ export class AppView {
       this.actionList.innerHTML = "";
       this.feedbackTrackers.innerHTML = "";
       this.feedbackList.innerHTML = "";
-      this.actionMeta.textContent = "每回合选择一项影响玩家母星";
-      this.actionGenerator.textContent = "程序化组合";
+      this.evolutionModal.dataset.open = "false";
+      this.evolutionModal.setAttribute("aria-hidden", "true");
+      this.evolutionModalContent.innerHTML = "";
+      this.evolutionCanvasView.initialized = false;
+      this.evolutionCanvasView.dragging = false;
+      this.actionMeta.textContent = "当前星球、环境与生物会共同发出 5 张世界响应卡";
+      this.actionGenerator.textContent = "状态驱动发牌";
       return;
     }
 
     const ended = gameplayState.status !== "active";
     const selectedAction = gameplayState.actions.find((action) => action.id === selectedActionId) ?? gameplayState.actions[0] ?? null;
+    const selectedLineage = gameplayState.lineages.find((lineage) => lineage.id === selectedLineageId) ?? null;
     this.gameStage.textContent = gameplayState.stageLabel;
     this.gameTurn.textContent = `第 ${gameplayState.turn} 回合`;
     this.gameTarget.textContent = gameplayState.targetPlanetName;
@@ -704,7 +1233,7 @@ export class AppView {
     this.drawerGameOutcome.dataset.state = gameplayState.status;
     this.worldHeadline.textContent = gameplayState.worldModel.headline;
     this.worldHeadline.dataset.tooltip = buildGameplayTextTooltip(gameplayState.worldModel.headline);
-    this.worldDetail.textContent = `${gameplayState.worldModel.ecosystem.detail} ${gameplayState.worldModel.civilization.detail}`;
+    this.worldDetail.textContent = gameplayState.worldModel.detail ?? `${gameplayState.worldModel.ecosystem.detail} ${gameplayState.worldModel.civilization.detail}`;
     this.worldDetail.dataset.tooltip = buildGameplayTextTooltip(this.worldDetail.textContent);
 
     this.worldNiches.innerHTML = gameplayState.worldModel.ecosystem.niches
@@ -720,31 +1249,44 @@ export class AppView {
       )
       .join("");
 
-    this.worldLineages.innerHTML = gameplayState.worldModel.lineages.dominantLineages.length
-      ? gameplayState.worldModel.lineages.dominantLineages
-          .map(
-            (lineage) => `
-              <article class="lineage-card" data-state="${lineage.driftPenalty >= 0.5 ? "warning" : "neutral"}">
-                <div class="lineage-head">
-                  <strong>${lineage.name}</strong>
-                  <span${tooltipAttr(getGameplayGlossaryTooltip("lineageStatus", lineage.statusLabel))}>${lineage.statusLabel}</span>
-                </div>
-                <p>${lineage.summary}</p>
-                <p class="lineage-population">种群数量：${lineage.population ?? 0} · ${lineage.populationTrendLabel ?? "基本持平"} · ${lineage.extinctionRiskLabel ?? "种群稳定"}</p>
-                <p class="lineage-origin">${lineage.birthEnvironment ? `孕育记录：T${lineage.birthTurn} · ${lineage.birthStageLabel} · ${lineage.birthEnvironmentLabel}` : "孕育记录：仍未形成稳定生境。"}</p>
-                <p class="lineage-pressure">环境偏移：${lineage.driftLabel ?? "环境匹配"} · ${lineage.driftSummary ?? "当前环境仍接近孕育时的生境。"}</p>
-                <div class="lineage-tags">
-                  ${tooltipChip(lineage.nicheLabel, getGameplayGlossaryTooltip("niche", lineage.nicheKey))}
-                  ${tooltipChip(lineage.roleLabel, getGameplayGlossaryTooltip("lineageRole", lineage.roleKey))}
-                  ${tooltipChip(lineage.stageLabel, getGameplayGlossaryTooltip("lineageStage", lineage.stageLabel))}
-                  ${lineage.traits
-                    .map((trait) => tooltipChip(trait, getGameplayGlossaryTooltip("trait", trait)))
-                    .join("")}
-                </div>
-              </article>
-            `,
-          )
-          .join("")
+    const visibleSpecies = gameplayState.lineages
+      .filter((lineage) => !lineage.extinct && (lineage.population ?? 0) > 0)
+      .sort((left, right) => (right.population ?? 0) - (left.population ?? 0) || (right.score ?? 0) - (left.score ?? 0));
+    const hasOpenLineageModal = Boolean(selectedLineageId);
+    const modalSelectedLineage = hasOpenLineageModal
+      ? visibleSpecies.find((lineage) => lineage.id === selectedLineage?.id) ?? visibleSpecies[0] ?? null
+      : null;
+
+    const lineageFocus = modalSelectedLineage ?? visibleSpecies[0] ?? null;
+    const totalVisiblePopulation = visibleSpecies.reduce((sum, lineage) => sum + (lineage.population ?? 0), 0);
+    this.worldLineages.innerHTML = visibleSpecies.length
+      ? `
+          <article class="lineage-summary-card">
+            <div class="lineage-head">
+              <strong>现存物种树</strong>
+              <span>${visibleSpecies.length} 种 · 总种群 ${totalVisiblePopulation}</span>
+            </div>
+            <p>情报面板只保留概览，完整物种分化关系改为弹窗查看。树图里圆越大代表种群越大，越往右代表分支和进化越深。</p>
+            <div class="lineage-summary-metrics">
+              <article><span>领跑物种</span><strong>${visibleSpecies[0]?.name ?? "尚未形成"}</strong></article>
+              <article><span>最高进化</span><strong>L${Math.max(...visibleSpecies.map((lineage) => lineage.evolutionLevel ?? 0), 0)}</strong></article>
+              <article><span>最大分支深度</span><strong>${Math.max(...visibleSpecies.map((lineage) => lineage.lineageDepth ?? 0), 0)}</strong></article>
+            </div>
+            <div class="lineage-tags">
+              ${visibleSpecies
+                .slice(0, 6)
+                .map(
+                  (lineage) =>
+                    tooltipChip(
+                      `${lineage.name} · ${lineage.population ?? 0}`,
+                      buildGameplayTextTooltip(`${lineage.summary} ${lineage.foodChainSummary ?? ""}`),
+                    ),
+                )
+                .join("")}
+            </div>
+            <button class="lineage-tree-button" type="button" data-lineage-id="${lineageFocus?.id ?? ""}">打开物种树</button>
+          </article>
+        `
       : `<article class="lineage-card lineage-card-empty"><p>${gameplayState.worldModel.lineages.detail}</p></article>`;
 
     this.civilizationStatus.textContent = gameplayState.worldModel.civilization.statusLabel;
@@ -816,7 +1358,9 @@ export class AppView {
     this.drawerGameParameters.innerHTML = guideMarkup;
     this.actionMeta.textContent = ended
       ? `${gameplayState.resultTitle} · 本局已结束`
-      : "每回合选择一个行动，直接结算环境、种群和反馈";
+      : gameplayState.turn <= 10
+        ? `塑形期内只会收到星球与环境响应卡；第 10 回合末会直接点燃 10 支生命萌芽`
+      : "每回合会收到 5 张世界响应卡；低阶物种主要通过生命进化牌推动分化，高阶智慧生物和文明成熟后才会主动发牌";
     this.actionGenerator.textContent = gameplayState.generatorSpaceLabel;
     this.feedbackTrackers.innerHTML = `
       <article class="feedback-tracker" data-state="${gameplayState.trackers.momentum >= 6 ? "positive" : "neutral"}" data-tooltip="${escapeHtml(getGameplayGlossaryTooltip("feedbackTracker", "发展势头"))}">
@@ -849,8 +1393,8 @@ export class AppView {
       this.actionDetailTitle.dataset.tooltip = buildGameplayTextTooltip(gameplayState.resultTitle);
       this.actionDetailFlavor.textContent = gameplayState.resultDescription;
       this.actionDetailFlavor.dataset.tooltip = buildGameplayTextTooltip(gameplayState.resultDescription);
-      this.actionDetailContext.textContent = gameplayState.worldModel.civilization.milestone;
-      this.actionDetailContext.dataset.tooltip = buildGameplayTextTooltip(gameplayState.worldModel.civilization.milestone);
+      this.actionDetailContext.textContent = gameplayState.resultContext ?? gameplayState.worldModel.civilization.milestone;
+      this.actionDetailContext.dataset.tooltip = buildGameplayTextTooltip(gameplayState.resultContext ?? gameplayState.worldModel.civilization.milestone);
       this.actionForecast.innerHTML = `
         <div class="action-forecast-head">
           <span class="action-block-label">回合预演</span>
@@ -887,7 +1431,9 @@ export class AppView {
             <ul>
               ${preview.environmentEntries
                 .slice(0, 4)
-                .map((entry) => `<li data-state="${entry.state}">${entry.label} ${entry.trendLabel}，结算后 ${entry.nextValue}${entry.unit}（${previewDeltaLabel(entry.delta, entry.unit)}）· ${entry.outcomeLabel}</li>`)
+                .map(
+                  (entry) => `<li data-state="${entry.state}">${entry.label} ${entry.trendLabel}，结算后 ${entry.nextValue}${entry.unit}（牌面 ${previewDeltaLabel(entry.actionDelta, entry.unit)} · 系统 ${previewDeltaLabel(entry.responseDelta, entry.unit)} · 净 ${previewDeltaLabel(entry.delta, entry.unit)}）· ${entry.outcomeLabel}</li>`,
+                )
                 .join("")}
             </ul>
           </article>
@@ -910,7 +1456,7 @@ export class AppView {
           <span class="action-forecast-subtle">先看趋势，再决定是否执行</span>
         </div>
         <div class="action-forecast-grid">
-          <article class="action-block action-block-forecast"><ul><li>选择行动后即可预览环境和种群变化趋势。</li></ul></article>
+          <article class="action-block action-block-forecast"><ul><li>选择一张世界响应卡后，即可预览环境、种群和系统反馈的变化趋势。</li></ul></article>
         </div>
       `;
     this.actionDetailPositive.innerHTML = (selectedAction?.positiveEffects ?? ["暂无收益"]).map((entry) => `<li>${entry}</li>`).join("");
@@ -921,12 +1467,27 @@ export class AppView {
       .map(
         (action) => `
           <button class="action-card ${action.id === selectedAction?.id ? "is-selected" : ""}" type="button" data-action-id="${action.id}" data-tooltip="${escapeHtml(buildGameplayTextTooltip(`${action.title} ${action.cardSubtitle} ${action.contextSummary}`))}">
+            <div class="action-card-head">
+              <span class="action-card-source ${actionSourceClass(action.cardSourceKey)}">${action.cardSourceLabel ?? "世界"}</span>
+            </div>
             <strong${tooltipAttr(buildGameplayTextTooltip(action.title))}>${action.title}</strong>
-            <span${tooltipAttr(buildGameplayTextTooltip(action.cardSubtitle))}>${action.cardSubtitle}</span>
+            <span class="action-card-subtitle"${tooltipAttr(buildGameplayTextTooltip(action.cardSubtitle))}>${action.cardSubtitle}</span>
+            <div class="action-card-effects">${renderActionEffectChips(action)}</div>
           </button>
         `,
       )
       .join("");
+    const willOpenLineageModal = hasOpenLineageModal && modalSelectedLineage;
+    const wasOpenLineageModal = this.evolutionModal.dataset.open === "true";
+    this.evolutionModal.dataset.open = willOpenLineageModal ? "true" : "false";
+    this.evolutionModal.setAttribute("aria-hidden", willOpenLineageModal ? "false" : "true");
+    this.evolutionModalContent.innerHTML = willOpenLineageModal ? renderEvolutionTreeModal(visibleSpecies, modalSelectedLineage) : "";
+    if (willOpenLineageModal) {
+      requestAnimationFrame(() => this.fitEvolutionCanvasView(!wasOpenLineageModal));
+    } else {
+      this.evolutionCanvasView.initialized = false;
+      this.evolutionCanvasView.dragging = false;
+    }
   }
 
   syncViewportHeight() {
@@ -1002,6 +1563,13 @@ export class AppView {
   renderPlanet(system, planet, isOccupiedPlanet, gameplayState = null) {
     const env = planet.environment;
     const formLabel = planetFormLabel(planet);
+    const occupiedGuideSet = null;
+    const evolutionLabel =
+      gameplayState && isOccupiedPlanet
+        ? gameplayState.turn <= 10
+          ? "塑形中"
+          : `10 支萌芽 · ${gameplayState.worldModel.ecosystem.dominantNiche.label} 主导`
+        : null;
     const gameplaySuffix =
       gameplayState && isOccupiedPlanet
         ? ` 当前阶段为${gameplayState.stageLabel}，回合推进到第 ${gameplayState.turn} 回合，目标是${gameplayState.objectiveLabel}。`
@@ -1022,7 +1590,7 @@ export class AppView {
       <span class="factor">${env.lifeLabel}</span>
       ${gameplayState && isOccupiedPlanet ? `<span class="factor factor-accent">阶段 ${gameplayState.stageLabel}</span>` : ""}
       ${gameplayState && isOccupiedPlanet ? `<span class="factor factor-accent">回合 ${gameplayState.turn}</span>` : ""}
-      ${gameplayState && isOccupiedPlanet ? `<span class="factor factor-accent">主导生态 ${gameplayState.worldModel.ecosystem.dominantNiche.label}</span>` : ""}
+      ${gameplayState && isOccupiedPlanet ? `<span class="factor factor-accent">生命演化 ${evolutionLabel}</span>` : ""}
       ${gameplayState && isOccupiedPlanet ? `<span class="factor factor-accent">文明状态 ${gameplayState.worldModel.civilization.statusLabel}</span>` : ""}
     `;
 
@@ -1030,13 +1598,14 @@ export class AppView {
       <div><dt>${helpTerm("星球形态", "对这颗星球当前主导物质状态的概括性描述，例如气态巨行星、液态海洋星、冰壳固态星或岩质固态星。它不是严格科学分类，而是面向玩法和观察体验的读取。")}</dt><dd>${formLabel}</dd></div>
       <div><dt>气候带</dt><dd>${env.climateLabel}</dd></div>
       <div><dt>${helpTerm("轨道距离", "行星与恒星的平均距离。距离越远通常越冷，但也会和恒星光度一起决定实际环境。")}</dt><dd>${planet.orbitAU} ${helpTerm("AU", "天文单位。1 AU 约等于地球到太阳的平均距离。")}</dd></div>
-      <div><dt>${helpTerm("表观温度", buildParameterGuideTooltip("temperatureC", env.temperatureC, "综合温室效应、潮汐加热和轨道条件后的估算温度。它更接近你在地表会遇到的整体环境。"))}</dt><dd>${formatSigned(env.temperatureC, "°C")}</dd></div>
+      <div><dt>${helpTerm("表观温度", buildParameterGuideTooltip("temperatureC", env.temperatureC, "综合温室效应、潮汐加热和轨道条件后的估算温度。它更接近你在地表会遇到的整体环境。", occupiedGuideSet))}</dt><dd>${formatSigned(env.temperatureC, "°C")}</dd></div>
       <div><dt>${helpTerm("平衡温度", "只考虑恒星辐照和反照率、不考虑温室效应时的理论温度。可以用来判断大气的增温作用。")}</dt><dd>${formatSigned(env.equilibriumTempC, "°C")}</dd></div>
-      <div><dt>${helpTerm("水量", buildParameterGuideTooltip("water", env.water, "0 到 10 的环境评分，不是绝对海洋体积。数值越高，越容易形成海洋、冰层或稳定水循环。"))}</dt><dd>${env.water} / 10</dd></div>
-      <div><dt>${helpTerm("大气", buildParameterGuideTooltip("atmosphere", env.atmosphere, "0 到 10 的大气保留与循环评分。更高通常意味着更强的温室、气候缓冲和云层。"))}</dt><dd>${env.atmosphere} / 10</dd></div>
-      <div><dt>${helpTerm("地质活性", buildParameterGuideTooltip("geology", env.geology, "0 到 10 的内部活跃度评分。高地质活性会影响火山、板块活动和长期碳循环。"))}</dt><dd>${env.geology} / 10</dd></div>
-      <div><dt>${helpTerm("磁场稳定", buildParameterGuideTooltip("magneticField", env.magneticField, "0 到 10 的磁场保护评分。磁场越稳，越能抵御恒星风剥离大气和表面辐射。"))}</dt><dd>${env.magneticField} / 10</dd></div>
-      <div><dt>${helpTerm("生机", buildParameterGuideTooltip("lifePotential", env.lifePotential, "0 到 10 的综合生存评分，受温度、水、大气、磁场和轨道稳定共同影响。"))}</dt><dd>${env.lifePotential} / 10</dd></div>
+      <div><dt>${helpTerm("水量", buildParameterGuideTooltip("water", env.water, "0 到 10 的环境评分，不是绝对海洋体积。数值越高，越容易形成海洋、冰层或稳定水循环。", occupiedGuideSet))}</dt><dd>${env.water} / 10</dd></div>
+      <div><dt>${helpTerm("大气", buildParameterGuideTooltip("atmosphere", env.atmosphere, "0 到 10 的大气保留与循环评分。更高通常意味着更强的温室、气候缓冲和云层。", occupiedGuideSet))}</dt><dd>${env.atmosphere} / 10</dd></div>
+      <div><dt>${helpTerm("地质活性", buildParameterGuideTooltip("geology", env.geology, "0 到 10 的内部活跃度评分。高地质活性会影响火山、板块活动和长期碳循环。", occupiedGuideSet))}</dt><dd>${env.geology} / 10</dd></div>
+      <div><dt>${helpTerm("磁场稳定", buildParameterGuideTooltip("magneticField", env.magneticField, "0 到 10 的磁场保护评分。磁场越稳，越能抵御恒星风剥离大气和表面辐射。", occupiedGuideSet))}</dt><dd>${env.magneticField} / 10</dd></div>
+      <div><dt>${helpTerm("生机", buildParameterGuideTooltip("lifePotential", env.lifePotential, "0 到 10 的综合生存评分，受温度、水、大气、磁场和轨道稳定共同影响。", occupiedGuideSet))}</dt><dd>${env.lifePotential} / 10</dd></div>
+      ${gameplayState && isOccupiedPlanet ? `<div><dt>生命演化</dt><dd>${evolutionLabel}</dd></div>` : ""}
       ${gameplayState && isOccupiedPlanet ? `<div><dt>主导生态位</dt><dd>${gameplayState.worldModel.ecosystem.dominantNiche.label}</dd></div>` : ""}
       ${gameplayState && isOccupiedPlanet ? `<div><dt>领跑谱系</dt><dd>${gameplayState.worldModel.lineages.dominantLineages[0]?.name ?? "尚未形成"}</dd></div>` : ""}
       ${gameplayState && isOccupiedPlanet ? `<div><dt>文明状态</dt><dd>${gameplayState.worldModel.civilization.statusLabel}</dd></div>` : ""}

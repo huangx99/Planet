@@ -6,9 +6,9 @@ export const PARAMETER_GUIDES = {
     unit: "°C",
     idealMin: -10,
     idealMax: 45,
-    scaleMin: -80,
-    scaleMax: 120,
-    ticks: [-80, -40, 0, 40, 80, 120],
+    scaleMin: -240,
+    scaleMax: 260,
+    ticks: [-240, -160, -80, 0, 80, 160, 240],
     low: "过低会冻结海洋与代谢链，生态几乎只能退回微生物层。",
     high: "过高会蒸发液态水并放大温室失控，整颗星球的生机会快速收缩。",
     ideal: "平衡带约在 -10°C 到 45°C，能同时容纳液态水、风化与复杂生命。",
@@ -116,12 +116,12 @@ export function getGuideStatus(value, guide) {
   return "ideal";
 }
 
-export function getParameterGuide(key) {
-  return PARAMETER_GUIDES[key] ?? null;
+export function getParameterGuide(key, guideSet = PARAMETER_GUIDES) {
+  return guideSet?.[key] ?? PARAMETER_GUIDES[key] ?? null;
 }
 
-export function buildParameterGuideTooltip(key, value, prefix = "") {
-  const guide = getParameterGuide(key);
+export function buildParameterGuideTooltip(key, value, prefix = "", guideSet = PARAMETER_GUIDES) {
+  const guide = getParameterGuide(key, guideSet);
   if (!guide) {
     return prefix;
   }
@@ -133,8 +133,8 @@ export function buildParameterGuideTooltip(key, value, prefix = "") {
   return `${prefixPart}${guide.label} 当前 ${normalizedValue}${guide.unit}。${guide.ideal} 当前影响：${consequence}`;
 }
 
-export function getParameterGuideEntries(environment) {
-  return Object.entries(PARAMETER_GUIDES).map(([key, guide]) => {
+export function getParameterGuideEntries(environment, guideSet = PARAMETER_GUIDES) {
+  return Object.entries(guideSet ?? PARAMETER_GUIDES).map(([key, guide]) => {
     const value = environment[key];
     const status = getGuideStatus(value, guide);
     const consequence = status === "low" ? guide.low : status === "high" ? guide.high : guide.ideal;
@@ -151,10 +151,11 @@ export function getParameterGuideEntries(environment) {
       value,
       status,
       target: formatGuideTarget(guide),
-      tooltip: buildParameterGuideTooltip(key, value),
+      tooltip: buildParameterGuideTooltip(key, value, "", guideSet),
       consequence,
       valueLabel: formatGuideValue(value, guide.unit),
       statusLabel: getGuideStatusLabel(status),
+      zoneLabel: guide.zoneLabel ?? "绿色区 = 平衡带",
       scaleMin,
       scaleMax,
       currentPercent,

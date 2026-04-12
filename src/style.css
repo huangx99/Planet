@@ -968,8 +968,7 @@ button.secondary {
   transform: translateY(0);
 }
 
-.viewport-copy,
-.viewport-status {
+.viewport-copy {
   position: absolute;
   z-index: 7;
   display: flex;
@@ -985,15 +984,7 @@ button.secondary {
   justify-content: flex-start;
 }
 
-.viewport-status {
-  right: calc(var(--safe-edge) + var(--safe-right) + 10px);
-  bottom: calc(var(--safe-edge) + var(--safe-bottom) + 10px);
-  justify-content: flex-end;
-  max-width: calc(100% - 56px);
-}
-
-.viewport-copy span,
-.viewport-status span {
+.viewport-copy span {
   padding: 6px 10px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(6, 12, 22, 0.5);
@@ -1005,20 +996,32 @@ button.secondary {
   backdrop-filter: blur(8px);
 }
 
-.viewport-status span {
-  color: rgba(255, 225, 173, 0.92);
-  border-color: rgba(255, 199, 109, 0.16);
-}
-
 .gameplay-hud {
   position: absolute;
   top: calc(var(--frame-top) + var(--topbar-height) + 14px);
   right: var(--frame-right);
+  bottom: calc(var(--frame-bottom) + 34px);
   z-index: 7;
   width: min(430px, calc(100vw - 44px));
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
   gap: 8px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.gameplay-hud::-webkit-scrollbar {
+  width: 8px;
+}
+
+.gameplay-hud::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.gameplay-hud::-webkit-scrollbar-thumb {
+  background: rgba(139, 220, 255, 0.24);
+  border-radius: 999px;
 }
 
 .gameplay-chip {
@@ -1288,7 +1291,7 @@ button.secondary {
 
 .action-list {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
   flex-shrink: 0;
 }
@@ -1393,8 +1396,8 @@ button.secondary {
 .action-card {
   min-height: 56px;
   display: grid;
-  align-content: center;
-  gap: 0;
+  align-content: start;
+  gap: 6px;
   text-align: left;
   padding: 8px 10px;
   border: 1px solid rgba(139, 220, 255, 0.18);
@@ -1418,16 +1421,85 @@ button.secondary {
   font-size: 0.84rem;
   font-family: "Orbitron", "Rajdhani", "Noto Sans SC", sans-serif;
   line-height: 1.3;
-  text-align: center;
+  text-align: left;
 }
 
-.action-card span {
+.action-card-head {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.action-card-source {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 8px;
+  border: 1px solid rgba(139, 220, 255, 0.18);
+  border-radius: 999px;
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.action-card-source.source-planet {
+  border-color: rgba(111, 199, 255, 0.34);
+  background: rgba(111, 199, 255, 0.1);
+}
+
+.action-card-source.source-environment {
+  border-color: rgba(255, 200, 109, 0.34);
+  background: rgba(255, 200, 109, 0.1);
+}
+
+.action-card-source.source-evolution {
+  border-color: rgba(119, 230, 184, 0.34);
+  background: rgba(119, 230, 184, 0.1);
+}
+
+.action-card-source.source-lineage {
+  border-color: rgba(189, 146, 255, 0.34);
+  background: rgba(189, 146, 255, 0.1);
+}
+
+.action-card-source.source-civilization {
+  border-color: rgba(255, 130, 104, 0.34);
+  background: rgba(255, 130, 104, 0.1);
+}
+
+.action-card-subtitle {
   display: block;
-  margin-top: 4px;
   color: var(--text-soft);
   font-size: 0.66rem;
   line-height: 1.3;
-  text-align: center;
+  text-align: left;
+}
+
+.action-card-effects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.action-effect-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.6rem;
+  color: var(--text-soft);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.action-effect-chip.is-positive {
+  color: #aef2d0;
+  background: rgba(119, 230, 184, 0.12);
+}
+
+.action-effect-chip.is-negative {
+  color: #ffb5a7;
+  background: rgba(255, 130, 104, 0.12);
 }
 
 .feedback-panel {
@@ -1502,6 +1574,22 @@ button.secondary {
 .feedback-list {
   display: grid;
   gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.feedback-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.feedback-list::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.feedback-list::-webkit-scrollbar-thumb {
+  background: rgba(139, 220, 255, 0.28);
+  border-radius: 999px;
 }
 
 .feedback-entry {
@@ -1666,6 +1754,47 @@ button.secondary {
   gap: 8px;
 }
 
+.lineage-summary-card {
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background:
+    radial-gradient(circle at top, rgba(126, 231, 183, 0.08), transparent 58%),
+    rgba(255, 255, 255, 0.03);
+  clip-path: polygon(0 10px, 10px 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+}
+
+.lineage-summary-card p {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.lineage-summary-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.lineage-summary-metrics article {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid rgba(139, 220, 255, 0.12);
+  background: rgba(139, 220, 255, 0.04);
+}
+
+.lineage-summary-metrics span {
+  color: var(--text-soft);
+  font-size: 0.66rem;
+}
+
+.lineage-summary-metrics strong {
+  color: var(--text-main);
+  font-size: 0.82rem;
+}
+
 .lineage-card,
 .history-entry,
 .civilization-card {
@@ -1688,13 +1817,22 @@ button.secondary {
   line-height: 1.45;
 }
 
+.lineage-evolution {
+  color: rgba(255, 225, 173, 0.92);
+}
+
+.lineage-form {
+  color: rgba(170, 232, 255, 0.92);
+}
+
 .lineage-card-empty p {
   margin-top: 0;
 }
 
 .lineage-population,
 .lineage-origin,
-.lineage-pressure {
+.lineage-pressure,
+.lineage-food {
   margin-top: 6px;
   font-size: 0.68rem;
   line-height: 1.45;
@@ -1710,6 +1848,10 @@ button.secondary {
 
 .lineage-pressure {
   color: rgba(255, 214, 185, 0.9);
+}
+
+.lineage-food {
+  color: rgba(255, 229, 170, 0.92);
 }
 
 .lineage-head {
@@ -1749,6 +1891,583 @@ button.secondary {
   color: var(--text-muted);
   font-size: 0.68rem;
   clip-path: polygon(0 7px, 7px 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+}
+
+.lineage-tree-button {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border: 1px solid rgba(126, 231, 183, 0.24);
+  background: rgba(126, 231, 183, 0.08);
+  color: var(--text-main);
+  font-size: 0.72rem;
+  cursor: pointer;
+  clip-path: polygon(0 7px, 7px 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+}
+
+.evolution-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: none;
+}
+
+.evolution-modal[data-open="true"] {
+  display: block;
+}
+
+.evolution-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 9, 19, 0.76);
+  backdrop-filter: blur(10px);
+}
+
+.evolution-modal-panel {
+  position: absolute;
+  inset: 6vh 5vw;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid rgba(139, 220, 255, 0.18);
+  background: rgba(8, 15, 28, 0.96);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+}
+
+.evolution-modal-close {
+  align-self: flex-end;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.evolution-modal-content {
+  overflow: hidden;
+  display: grid;
+  gap: 16px;
+  min-height: 0;
+}
+
+.evolution-modal-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.9fr);
+  gap: 18px;
+  min-height: 0;
+}
+
+.evolution-modal-copy p {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.evolution-modal-copy h3 {
+  margin: 6px 0 0;
+  color: var(--text-main);
+}
+
+.constellation-stage,
+.constellation-detail {
+  min-height: 0;
+}
+
+.constellation-stage {
+  display: grid;
+  grid-template-rows: auto minmax(460px, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+
+.constellation-canvas {
+  position: relative;
+  min-height: 540px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid rgba(139, 220, 255, 0.14);
+  background:
+    linear-gradient(180deg, rgba(7, 13, 25, 0.98), rgba(10, 18, 33, 0.96)),
+    repeating-linear-gradient(
+      90deg,
+      transparent 0,
+      transparent 174px,
+      rgba(139, 220, 255, 0.028) 174px,
+      rgba(139, 220, 255, 0.028) 176px
+    ),
+    repeating-linear-gradient(
+      180deg,
+      transparent 0,
+      transparent 114px,
+      rgba(255, 255, 255, 0.018) 114px,
+      rgba(255, 255, 255, 0.018) 116px
+    ),
+    linear-gradient(180deg, rgba(7, 13, 25, 0.98), rgba(10, 18, 33, 0.96));
+  overflow: hidden;
+}
+
+.constellation-canvas::before,
+.constellation-canvas::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.constellation-canvas::before {
+  background:
+    radial-gradient(circle at 18% 22%, rgba(255, 255, 255, 0.25) 0 1px, transparent 1.4px),
+    radial-gradient(circle at 72% 18%, rgba(255, 255, 255, 0.18) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 84% 36%, rgba(255, 255, 255, 0.2) 0 1px, transparent 1.4px),
+    radial-gradient(circle at 24% 68%, rgba(255, 255, 255, 0.18) 0 1px, transparent 1.8px),
+    radial-gradient(circle at 60% 74%, rgba(255, 255, 255, 0.24) 0 1px, transparent 1.4px),
+    radial-gradient(circle at 40% 88%, rgba(255, 255, 255, 0.14) 0 1px, transparent 1.4px);
+  opacity: 0.75;
+}
+
+.constellation-canvas::after {
+  background:
+    linear-gradient(90deg, rgba(126, 231, 183, 0.08), transparent 22%),
+    linear-gradient(180deg, rgba(139, 220, 255, 0.04), transparent 20%);
+  opacity: 0.58;
+}
+
+.constellation-toolbar {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.constellation-zoom-button {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid rgba(139, 220, 255, 0.18);
+  background: rgba(7, 13, 25, 0.82);
+  font-size: 0.68rem;
+}
+
+.constellation-toolbar-tip {
+  color: var(--text-soft);
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+}
+
+.constellation-viewport {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(5, 10, 18, 0.28);
+  cursor: grab;
+}
+
+.constellation-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.constellation-surface {
+  position: absolute;
+  left: 0;
+  top: 0;
+  min-width: 100%;
+  min-height: 100%;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.constellation-links {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.constellation-link {
+  fill: none;
+  stroke: rgba(139, 220, 255, 0.18);
+  stroke-width: 1.35;
+}
+
+.constellation-link.is-root {
+  stroke-dasharray: 3 6;
+}
+
+.constellation-link.is-selected {
+  stroke: rgba(126, 231, 183, 0.72);
+  stroke-width: 1.9;
+}
+
+.constellation-core {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+  border: 1px solid rgba(255, 214, 124, 0.3);
+  background:
+    radial-gradient(circle, rgba(255, 214, 124, 0.22), rgba(255, 214, 124, 0.06) 68%, transparent 100%);
+  color: var(--text-main);
+  text-align: center;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  box-shadow: 0 0 30px rgba(255, 214, 124, 0.2);
+  z-index: 1;
+}
+
+.constellation-core strong {
+  font-size: 0.88rem;
+}
+
+.constellation-core span {
+  color: var(--text-soft);
+  font-size: 0.66rem;
+}
+
+.constellation-node {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  gap: 1px;
+  padding: 6px;
+  border: 1px solid rgba(139, 220, 255, 0.18);
+  background:
+    radial-gradient(circle at 30% 30%, rgba(139, 220, 255, 0.16), rgba(139, 220, 255, 0.05) 60%, rgba(8, 15, 28, 0.92) 100%);
+  color: var(--text-main);
+  text-align: center;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+  z-index: 2;
+}
+
+.constellation-node:hover {
+  transform: translate(-50%, -50%) scale(1.04);
+  border-color: rgba(139, 220, 255, 0.32);
+}
+
+.constellation-node.is-selected {
+  border-color: rgba(126, 231, 183, 0.52);
+  box-shadow: 0 0 0 2px rgba(126, 231, 183, 0.12), 0 0 30px rgba(126, 231, 183, 0.18);
+}
+
+.constellation-node.is-warning {
+  border-color: rgba(255, 130, 104, 0.36);
+}
+
+.constellation-node-name {
+  max-width: 100%;
+  color: var(--text-main);
+  font-size: 0.72rem;
+  line-height: 1.15;
+  word-break: break-all;
+}
+
+.constellation-node-meta {
+  color: var(--text-soft);
+  font-size: 0.62rem;
+}
+
+.constellation-node-depth {
+  color: rgba(255, 225, 173, 0.8);
+  font-size: 0.58rem;
+}
+
+.constellation-detail {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  overflow: auto;
+}
+
+.constellation-detail-head {
+  display: grid;
+  gap: 4px;
+}
+
+.constellation-detail-head h3 {
+  margin: 0;
+  color: var(--text-main);
+}
+
+.constellation-detail-head span,
+.constellation-detail-copy,
+.constellation-detail-section p {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.constellation-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.constellation-stat-grid article {
+  display: grid;
+  gap: 3px;
+  padding: 9px 10px;
+  border: 1px solid rgba(139, 220, 255, 0.12);
+  background: rgba(139, 220, 255, 0.04);
+}
+
+.constellation-stat-grid span {
+  color: var(--text-soft);
+  font-size: 0.66rem;
+}
+
+.constellation-stat-grid strong,
+.constellation-detail-section strong {
+  color: var(--text-main);
+}
+
+.constellation-detail-section {
+  display: grid;
+  gap: 6px;
+}
+
+.constellation-adaptation-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.constellation-adaptation-list article {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid rgba(126, 231, 183, 0.14);
+  background: rgba(126, 231, 183, 0.05);
+}
+
+.constellation-adaptation-list span {
+  color: var(--text-soft);
+  font-size: 0.65rem;
+}
+
+.constellation-adaptation-list strong {
+  color: var(--text-main);
+  font-size: 0.76rem;
+}
+
+.constellation-route {
+  display: grid;
+  gap: 8px;
+}
+
+.constellation-route-step,
+.constellation-route-empty {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.constellation-route-step.is-current {
+  border-color: rgba(255, 214, 124, 0.28);
+  background: rgba(255, 214, 124, 0.08);
+}
+
+.constellation-route-step span,
+.constellation-route-step em,
+.constellation-route-empty {
+  color: var(--text-soft);
+  font-size: 0.68rem;
+  font-style: normal;
+}
+
+.constellation-route-step strong {
+  color: var(--text-main);
+  font-size: 0.78rem;
+}
+
+.constellation-tags {
+  margin-top: 0;
+}
+
+.evolution-tree-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.evolution-tree-grid-binary {
+  grid-template-columns: 1fr;
+}
+
+.evolution-branch {
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.evolution-branch.is-active {
+  border-color: rgba(126, 231, 183, 0.24);
+  background: rgba(126, 231, 183, 0.06);
+}
+
+.evolution-branch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.evolution-branch-head strong {
+  color: var(--text-main);
+}
+
+.evolution-branch-head span,
+.evolution-branch p {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.evolution-branch-nodes {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.evolution-node {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.evolution-node.is-reached {
+  border-color: rgba(139, 220, 255, 0.16);
+  background: rgba(139, 220, 255, 0.04);
+}
+
+.evolution-node.is-current {
+  border-color: rgba(255, 214, 124, 0.28);
+  background: rgba(255, 214, 124, 0.08);
+}
+
+.evolution-node-level,
+.evolution-node span {
+  color: var(--text-soft);
+  font-size: 0.66rem;
+}
+
+.evolution-node strong {
+  color: var(--text-main);
+  font-size: 0.78rem;
+}
+
+.evolution-level {
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.evolution-level.is-current {
+  border-color: rgba(255, 214, 124, 0.28);
+  background: rgba(255, 214, 124, 0.06);
+}
+
+.evolution-level.is-unlocked {
+  border-color: rgba(139, 220, 255, 0.16);
+}
+
+.evolution-level-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.evolution-level-head strong {
+  color: var(--text-main);
+}
+
+.evolution-level-head span {
+  color: var(--text-soft);
+  font-size: 0.68rem;
+}
+
+.evolution-level-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.evolution-choice {
+  display: grid;
+  gap: 3px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.evolution-choice.is-selected {
+  border-color: rgba(126, 231, 183, 0.28);
+  background: rgba(126, 231, 183, 0.08);
+}
+
+.evolution-choice-locked {
+  grid-column: 1 / -1;
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.evolution-choice-tag,
+.evolution-choice span {
+  color: var(--text-soft);
+  font-size: 0.68rem;
+}
+
+.evolution-choice strong {
+  color: var(--text-main);
+  font-size: 0.8rem;
+}
+
+@media (max-width: 900px) {
+  .evolution-modal-panel {
+    inset: 4vh 3vw;
+  }
+
+  .evolution-modal-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .constellation-stage {
+    grid-template-rows: auto minmax(380px, 52vh);
+  }
+
+  .constellation-stat-grid,
+  .lineage-summary-metrics,
+  .constellation-adaptation-list {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .constellation-toolbar {
+    gap: 6px;
+  }
+}
+
+.lineage-tag-branch {
+  border-color: rgba(255, 199, 109, 0.26);
+  background: rgba(255, 199, 109, 0.08);
+  color: #ffe1ad;
 }
 
 .civilization-card {

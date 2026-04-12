@@ -39,22 +39,50 @@ export function createInitialCivilizationState() {
 }
 
 export function advanceCivilization(civilization, { stageIndex, action, lineages, environment, ecosystem }) {
-  if (stageIndex < 3) {
-    return civilization;
-  }
-
   const thinkingLineages = lineages.filter((lineage) => lineage.active);
   const averageCognition = average(thinkingLineages.map((lineage) => lineage.cognition ?? 0));
   const averageTechnology = average(thinkingLineages.map((lineage) => lineage.technology ?? 0));
+  const averageImbalance = average(thinkingLineages.map((lineage) => lineage.ecologyImbalance ?? 0));
+  const sapientCount = thinkingLineages.filter(
+    (lineage) => ["sapient", "starfaring"].includes(lineage.formKey) || (lineage.cognition ?? 0) >= 4.5,
+  ).length;
+  const starfaringCount = thinkingLineages.filter(
+    (lineage) => lineage.formKey === "starfaring" || (lineage.technology ?? 0) >= 6,
+  ).length;
+  const sapientFactor = clamp((sapientCount / Math.max(thinkingLineages.length, 1)) * 2.5, 0, 1);
+  const starfaringFactor = clamp((starfaringCount / Math.max(thinkingLineages.length, 1)) * 3, 0, 1);
+  const protoCivilization = sapientCount > 0 || averageCognition >= 3.6 || averageTechnology >= 3;
+
+  if (stageIndex < 2 && !protoCivilization) {
+    return civilization;
+  }
+
   const effects = action?.civilizationEffects ?? {};
   const dominantNiche = ecosystem.dominantNiche?.key ?? "";
   const littoralBonus = dominantNiche === "littoral" ? 0.06 : 0;
   const continentalBonus = dominantNiche === "continental" ? 0.08 : 0;
+  const environmentalStress =
+    Math.max(0, 4 - (environment.lifePotential ?? 0)) * 0.06 +
+    Math.max(0, 3.8 - (environment.atmosphere ?? 0)) * 0.05 +
+    Math.max(0, 3.8 - (environment.water ?? 0)) * 0.05 +
+    Math.max(0, 3.6 - (environment.magneticField ?? 0)) * 0.03;
+  const ecologicalStress = averageImbalance * 0.22;
+  const cognitionStress = averageCognition < 3 ? (3 - averageCognition) * 0.06 : 0;
+  const technologyStress = averageTechnology < 3 ? (3 - averageTechnology) * 0.05 : 0;
+  const sapientStress = sapientCount === 0 ? 0.12 : sapientCount === 1 ? 0.05 : 0;
+  const civilizationDrag = roundTo(environmentalStress + ecologicalStress, 2);
 
   return {
     cohesion: roundTo(
       clamp(
-        civilization.cohesion + Math.max(0, (averageCognition - 3.8) * 0.08) + (effects.cohesion ?? 0) + littoralBonus,
+        civilization.cohesion +
+          Math.max(0, (averageCognition - 3.2) * 0.07) +
+          sapientFactor * 0.16 +
+          (effects.cohesion ?? 0) +
+          littoralBonus -
+          civilizationDrag * 0.8 -
+          cognitionStress -
+          sapientStress,
         0,
         10,
       ),
@@ -62,7 +90,13 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
     ),
     science: roundTo(
       clamp(
-        civilization.science + Math.max(0, (averageCognition - 4.4) * 0.09) + (effects.science ?? 0) + (environment.magneticField >= 5 ? 0.04 : 0),
+        civilization.science +
+          Math.max(0, (averageCognition - 3.6) * 0.08) +
+          sapientFactor * 0.1 +
+          (effects.science ?? 0) +
+          (environment.magneticField >= 5 ? 0.04 : 0) -
+          civilizationDrag * 0.72 -
+          cognitionStress,
         0,
         10,
       ),
@@ -71,7 +105,15 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
     industry: roundTo(
       clamp(
         civilization.industry +
-          (stageIndex >= 4 ? Math.max(0, (averageTechnology - 3.8) * 0.08) + (effects.industry ?? 0) + continentalBonus : 0),
+          ((stageIndex >= 3 || averageTechnology >= 3.4 || sapientCount >= 2)
+            ? Math.max(0, (averageTechnology - 3) * 0.07) +
+              Math.max(0, (civilization.cohesion - 2.8) * 0.03) +
+              sapientFactor * 0.08 +
+              (effects.industry ?? 0) +
+              continentalBonus -
+              civilizationDrag * 0.86 -
+              technologyStress
+            : -Math.max(0.04, civilizationDrag * 0.5 + technologyStress * 0.4)),
         0,
         10,
       ),
@@ -80,7 +122,15 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
     astral: roundTo(
       clamp(
         civilization.astral +
-          (stageIndex >= 5 ? Math.max(0, (civilization.science - 4.4) * 0.06) + (effects.astral ?? 0) + (environment.magneticField >= 5 ? 0.03 : 0) : 0),
+          ((stageIndex >= 4 || civilization.industry >= 3.8 || starfaringCount > 0)
+            ? Math.max(0, (averageTechnology - 5) * 0.05) +
+              Math.max(0, (civilization.science - 4) * 0.04) +
+              starfaringFactor * 0.14 +
+              (effects.astral ?? 0) +
+              (environment.magneticField >= 5 ? 0.03 : 0) -
+              civilizationDrag -
+              technologyStress * 0.8
+            : -Math.max(0.04, civilizationDrag * 0.55 + technologyStress * 0.55)),
         0,
         10,
       ),

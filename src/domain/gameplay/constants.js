@@ -3,47 +3,48 @@ export const STAGES = [
     key: "terraform",
     label: "行星塑形",
     track: "terraform",
-    target: 4.2,
+    target: 24,
     objective: "把温度、水量、大气与地质拉回稳定窗口，给生命留下长期生境。",
   },
   {
     key: "microbes",
     label: "微生物纪",
     track: "microbes",
-    target: 4.6,
+    target: 28,
     objective: "孕育不同代谢路线，让微生物在多个生态位里站稳脚跟。",
   },
   {
     key: "ecosystems",
     label: "复杂生态",
     track: "ecosystems",
-    target: 5,
+    target: 32,
     objective: "让竞争、共生和海陆边界形成真正的食物网与生态梯度。",
   },
   {
     key: "intelligence",
     label: "智慧萌芽",
     track: "intelligence",
-    target: 5.3,
+    target: 36,
     objective: "推动主导谱系获得群居、工具、记忆与长期协作能力。",
   },
   {
     key: "civilization",
     label: "行星文明",
     track: "civilization",
-    target: 5.8,
+    target: 42,
     objective: "让文明跨过历法、城邦、工业与全球协调的门槛。",
   },
   {
     key: "interstellar",
     label: "星际跃迁",
     track: "interstellar",
-    target: 6.3,
+    target: 48,
     objective: "让文明掌握轨道工程、远航技术和跨星播种能力。",
   },
 ];
 
-export const TURN_LIMIT = 28;
+export const TURN_LIMIT = 200;
+export const PLANET_SHAPING_TURNS = 10;
 
 export const PROGRESS_LABELS = {
   terraform: "塑形进度",
