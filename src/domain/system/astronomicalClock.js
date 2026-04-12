@@ -64,5 +64,12 @@ export function formatAstronomicalClock(clockState, planet, elapsedSeconds = 0) 
     stellarTime: `地方恒星时 ${pad2(hour)}:${pad2(minute)}`,
     detail: `${planet.name} ${clockState.orbitMarker} ${clockState.orbitPercent}%`,
     annotation: `${clockState.observatoryName} · 1昼夜≈${clockState.cycleSeconds.toFixed(0)}秒`,
+    epochTooltip:
+      `纪年数字表示当前观测纪元中的第几年；“星历日”表示该纪年中的第几天。` +
+      ` 这里不是现实时间，而是按当前观察星球的自转周期压缩后的宏观天文时间。`,
+    stellarTimeTooltip:
+      `地方恒星时表示当前观察星球相对恒星的本地时间。它会比现实秒表快得多，方便宏观观察昼夜与轨道节律。`,
+    detailTooltip: `${planet.name} ${clockState.orbitMarker} ${clockState.orbitPercent}% 表示当前已走过本轮公转的大致百分比与轨道位置。`,
+    annotationTooltip: `${clockState.observatoryName} 为本局观测站代号；1昼夜≈${clockState.cycleSeconds.toFixed(0)}秒 表示该星球一个自转周期在界面里的压缩时长。`,
   };
 }

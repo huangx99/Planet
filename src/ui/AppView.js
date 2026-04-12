@@ -1,3 +1,5 @@
+import { buildParameterGuideTooltip } from "../domain/gameplay/parameterGuides.js";
+
 function formatSigned(value, unit = "") {
   const prefix = value > 0 ? "+" : "";
   return `${prefix}${value}${unit}`;
@@ -92,7 +94,22 @@ export class AppView {
     this.gameTarget = this.rootElement.querySelector("#game-target");
     this.gameObjective = this.rootElement.querySelector("#game-objective");
     this.gameOutcome = this.rootElement.querySelector("#game-outcome");
+    this.gameParameters = this.rootElement.querySelector("#game-parameters");
+    this.drawerGameStage = this.rootElement.querySelector("#drawer-game-stage");
+    this.drawerGameTurn = this.rootElement.querySelector("#drawer-game-turn");
+    this.drawerGameTarget = this.rootElement.querySelector("#drawer-game-target");
+    this.drawerGameObjective = this.rootElement.querySelector("#drawer-game-objective");
+    this.drawerGameOutcome = this.rootElement.querySelector("#drawer-game-outcome");
+    this.drawerGameParameters = this.rootElement.querySelector("#drawer-game-parameters");
     this.actionList = this.rootElement.querySelector("#action-list");
+    this.actionMeta = this.rootElement.querySelector("#action-meta");
+    this.actionGenerator = this.rootElement.querySelector("#action-generator");
+    this.actionDetail = this.rootElement.querySelector("#action-detail");
+    this.actionDetailTitle = this.rootElement.querySelector("#action-detail-title");
+    this.actionDetailFlavor = this.rootElement.querySelector("#action-detail-flavor");
+    this.actionDetailPositive = this.rootElement.querySelector("#action-detail-positive");
+    this.actionDetailNegative = this.rootElement.querySelector("#action-detail-negative");
+    this.actionConfirm = this.rootElement.querySelector("#action-confirm");
     this.systemCard = this.rootElement.querySelector("#system-card");
     this.planetCard = this.rootElement.querySelector("#planet-card");
     this.systemName = this.rootElement.querySelector("#system-name");
@@ -130,17 +147,6 @@ export class AppView {
                 </div>
               </label>
             </div>
-            <div class="hud-timebar">
-              <p class="eyebrow">Astronomical Time</p>
-              <div class="time-stack">
-                <strong id="astro-epoch">待机</strong>
-                <span id="astro-stellar-time">载入星系后锁定</span>
-              </div>
-              <div class="time-meta">
-                <span id="astro-detail">尚未开局</span>
-                <span id="astro-annotation">观测时刻不会按秒流逝</span>
-              </div>
-            </div>
           </header>
 
           <section class="start-briefing">
@@ -149,7 +155,7 @@ export class AppView {
               <h2>输入星系种子，正式开局</h2>
               <p class="start-copy">
                 输入 <strong>0</strong> 会进入太阳系模板。输入任意其他种子，会生成一套随机恒星、行星、卫星与母星分配。
-                一旦载入，种子会锁定，右上角会切换成天文时间。
+                一旦载入，种子会锁定，天文时间会并入右侧情报面板。
               </p>
               <div class="start-notes">
                 <span>0 = 太阳系</span>
@@ -177,6 +183,10 @@ export class AppView {
               <strong id="game-objective">载入星系后开始推进。</strong>
               <span id="game-outcome" class="gameplay-subtle">等待开局。</span>
             </div>
+            <div class="gameplay-chip gameplay-chip-wide gameplay-chip-guides">
+              <span class="gameplay-label">环境平衡窗口</span>
+              <div id="game-parameters" class="parameter-guide-list"></div>
+            </div>
           </section>
 
           <aside class="overlay-drawer">
@@ -195,6 +205,48 @@ export class AppView {
                   </div>
                 </div>
               </header>
+
+              <section class="astronomical-card console-block">
+                <div class="section-head">
+                  <p class="subtle">天文时间</p>
+                  <span class="subtle">宏观观测时钟</span>
+                </div>
+                <div class="astro-stack">
+                  <strong id="astro-epoch" class="astro-main" data-tooltip="纪年会在开局后切换成宏观天文纪年。前面的数字是纪年，后面的星历日是本纪年中的第几天。">待机</strong>
+                  <span id="astro-stellar-time" class="astro-sub" data-tooltip="载入星系后会显示当前观察星球的地方恒星时。">载入星系后锁定</span>
+                </div>
+                <div class="astro-grid">
+                  <span id="astro-detail" class="astro-chip" data-tooltip="这里会显示当前观察星球的轨道位置。">尚未开局</span>
+                  <span id="astro-annotation" class="astro-chip" data-tooltip="这里会说明天文时间如何被压缩。">观测时刻不会按秒流逝</span>
+                </div>
+              </section>
+
+              <section class="gameplay-console console-block">
+                <div class="section-head">
+                  <p class="subtle">母星推进</p>
+                  <span class="subtle">当前玩法状态</span>
+                </div>
+                <div class="gameplay-console-grid">
+                  <div class="gameplay-console-chip">
+                    <span class="gameplay-label">阶段</span>
+                    <strong id="drawer-game-stage">待命</strong>
+                  </div>
+                  <div class="gameplay-console-chip">
+                    <span class="gameplay-label">回合</span>
+                    <strong id="drawer-game-turn">-</strong>
+                  </div>
+                  <div class="gameplay-console-chip gameplay-console-chip-wide">
+                    <span class="gameplay-label">母星目标</span>
+                    <strong id="drawer-game-target">尚未开局</strong>
+                  </div>
+                  <div class="gameplay-console-chip gameplay-console-chip-wide">
+                    <span class="gameplay-label">当前目标</span>
+                    <strong id="drawer-game-objective">载入星系后开始推进。</strong>
+                    <span id="drawer-game-outcome" class="gameplay-subtle">等待开局。</span>
+                  </div>
+                </div>
+                <div id="drawer-game-parameters" class="parameter-guide-list parameter-guide-list-drawer"></div>
+              </section>
 
               <section class="mode-stack">
                 <section id="system-card" class="system-card mode-card">
@@ -254,9 +306,32 @@ export class AppView {
 
           <section class="action-dock">
             <header class="action-head">
-              <p class="eyebrow">Planetary Actions</p>
-              <span>每回合选择一项影响玩家母星</span>
+              <div class="action-head-copy">
+                <p class="eyebrow">Planetary Actions</p>
+                <span id="action-meta">每回合选择一项影响玩家母星</span>
+              </div>
+              <span id="action-generator" class="action-generator">程序化组合</span>
             </header>
+            <section id="action-detail" class="action-detail">
+              <div class="action-detail-head">
+                <div>
+                  <span class="action-kicker">行动详情</span>
+                  <strong id="action-detail-title">等待开局</strong>
+                </div>
+                <button id="action-confirm" class="action-confirm" type="button">确认执行</button>
+              </div>
+              <p id="action-detail-flavor" class="action-flavor">载入星系后选择一张行动卡查看详情。</p>
+              <div class="action-columns">
+                <section class="action-block action-block-positive">
+                  <span class="action-block-label">正面影响</span>
+                  <ul id="action-detail-positive"></ul>
+                </section>
+                <section class="action-block action-block-negative">
+                  <span class="action-block-label">负面影响</span>
+                  <ul id="action-detail-negative"></ul>
+                </section>
+              </div>
+            </section>
             <div id="action-list" class="action-list"></div>
           </section>
         </section>
@@ -264,7 +339,7 @@ export class AppView {
     `;
   }
 
-  bindEvents({ onSubmitSeed, onRandomSeed, onSelectMode, onSelectPlanet, onSelectAction }) {
+  bindEvents({ onSubmitSeed, onRandomSeed, onSelectMode, onSelectPlanet, onSelectAction, onConfirmAction }) {
     this.applyButton.addEventListener("click", () => onSubmitSeed(this.seedInput.value));
     this.randomButton.addEventListener("click", () => onRandomSeed());
     this.seedInput.addEventListener("keydown", (event) => {
@@ -291,6 +366,7 @@ export class AppView {
 
       onSelectAction(action.dataset.actionId);
     });
+    this.actionConfirm?.addEventListener("click", () => onConfirmAction());
     this.drawerToggle.addEventListener("click", () => this.togglePanel());
     this.startBriefing?.addEventListener("click", () => this.seedInput.focus());
 
@@ -379,31 +455,96 @@ export class AppView {
     this.astroStellarTime.textContent = clock.stellarTime;
     this.astroDetail.textContent = clock.detail;
     this.astroAnnotation.textContent = clock.annotation;
+    this.astroEpoch.dataset.tooltip = clock.epochTooltip ?? "";
+    this.astroStellarTime.dataset.tooltip = clock.stellarTimeTooltip ?? "";
+    this.astroDetail.dataset.tooltip = clock.detailTooltip ?? "";
+    this.astroAnnotation.dataset.tooltip = clock.annotationTooltip ?? "";
   }
 
-  renderGameplay(gameplayState) {
+  renderGameplay(gameplayState, selectedActionId = null) {
     if (!gameplayState) {
       this.gameStage.textContent = "待命";
       this.gameTurn.textContent = "-";
       this.gameTarget.textContent = "尚未开局";
       this.gameObjective.textContent = "载入星系后开始推进。";
       this.gameOutcome.textContent = "等待开局。";
+      this.gameOutcome.dataset.state = "idle";
+      this.gameParameters.innerHTML = "";
+      this.drawerGameStage.textContent = "待命";
+      this.drawerGameTurn.textContent = "-";
+      this.drawerGameTarget.textContent = "尚未开局";
+      this.drawerGameObjective.textContent = "载入星系后开始推进。";
+      this.drawerGameOutcome.textContent = "等待开局。";
+      this.drawerGameOutcome.dataset.state = "idle";
+      this.drawerGameParameters.innerHTML = "";
+      this.actionDetailTitle.textContent = "等待开局";
+      this.actionDetailFlavor.textContent = "载入星系后选择一张行动卡查看详情。";
+      this.actionDetailPositive.innerHTML = "<li>暂无数据</li>";
+      this.actionDetailNegative.innerHTML = "<li>暂无数据</li>";
+      this.actionConfirm.disabled = true;
       this.actionList.innerHTML = "";
+      this.actionMeta.textContent = "每回合选择一项影响玩家母星";
+      this.actionGenerator.textContent = "程序化组合";
       return;
     }
 
+    const ended = gameplayState.status !== "active";
+    const selectedAction = gameplayState.actions.find((action) => action.id === selectedActionId) ?? gameplayState.actions[0] ?? null;
     this.gameStage.textContent = gameplayState.stageLabel;
     this.gameTurn.textContent = `第 ${gameplayState.turn} 回合`;
     this.gameTarget.textContent = gameplayState.targetPlanetName;
     this.gameObjective.textContent = gameplayState.objectiveLabel;
     this.gameOutcome.textContent = gameplayState.lastOutcome;
+    this.gameOutcome.dataset.state = gameplayState.status;
+    this.drawerGameStage.textContent = gameplayState.stageLabel;
+    this.drawerGameTurn.textContent = `第 ${gameplayState.turn} 回合`;
+    this.drawerGameTarget.textContent = gameplayState.targetPlanetName;
+    this.drawerGameObjective.textContent = gameplayState.objectiveLabel;
+    this.drawerGameOutcome.textContent = gameplayState.lastOutcome;
+    this.drawerGameOutcome.dataset.state = gameplayState.status;
+
+    const guideMarkup = gameplayState.parameterGuides
+      .map(
+        (guide) => `
+          <article class="parameter-guide parameter-guide-${guide.status}" data-tooltip="${escapeHtml(guide.tooltip)}">
+            <span class="parameter-guide-name">${guide.label}</span>
+            <strong>${guide.value}${guide.unit}</strong>
+            <span class="parameter-guide-target">平衡 ${guide.target}</span>
+          </article>
+        `,
+      )
+      .join("");
+    this.gameParameters.innerHTML = guideMarkup;
+    this.drawerGameParameters.innerHTML = guideMarkup;
+    this.actionMeta.textContent = ended
+      ? `${gameplayState.resultTitle} · 本局已结束`
+      : "先选一张牌查看完整影响，再确认执行";
+    this.actionGenerator.textContent = gameplayState.generatorSpaceLabel;
+
+    if (ended) {
+      this.actionDetail.dataset.state = gameplayState.status;
+      this.actionDetailTitle.textContent = gameplayState.resultTitle;
+      this.actionDetailFlavor.textContent = gameplayState.resultDescription;
+      this.actionDetailPositive.innerHTML = `<li>${gameplayState.lastOutcome}</li>`;
+      this.actionDetailNegative.innerHTML = "<li>本局已结束</li>";
+      this.actionConfirm.disabled = true;
+      this.actionConfirm.textContent = "本局结束";
+      this.actionList.innerHTML = "";
+      return;
+    }
+
+    this.actionDetail.dataset.state = "active";
+    this.actionDetailTitle.textContent = selectedAction?.title ?? "未选择行动";
+    this.actionDetailFlavor.textContent = selectedAction?.flavor ?? "请选择一张行动卡。";
+    this.actionDetailPositive.innerHTML = (selectedAction?.positiveEffects ?? ["暂无收益"]).map((entry) => `<li>${entry}</li>`).join("");
+    this.actionDetailNegative.innerHTML = (selectedAction?.negativeEffects ?? ["暂无代价"]).map((entry) => `<li>${entry}</li>`).join("");
+    this.actionConfirm.disabled = !selectedAction;
+    this.actionConfirm.textContent = selectedAction ? `确认执行` : "选择行动";
     this.actionList.innerHTML = gameplayState.actions
       .map(
         (action) => `
-          <button class="action-card" type="button" data-action-id="${action.id}">
+          <button class="action-card ${action.id === selectedAction?.id ? "is-selected" : ""}" type="button" data-action-id="${action.id}">
             <strong>${action.title}</strong>
-            <span class="action-flavor">${action.flavor}</span>
-            <span class="action-effects">${action.effectsPreview.join(" · ")}</span>
           </button>
         `,
       )
@@ -509,13 +650,13 @@ export class AppView {
       <div><dt>${helpTerm("星球形态", "对这颗星球当前主导物质状态的概括性描述，例如气态巨行星、液态海洋星、冰壳固态星或岩质固态星。它不是严格科学分类，而是面向玩法和观察体验的读取。")}</dt><dd>${formLabel}</dd></div>
       <div><dt>气候带</dt><dd>${env.climateLabel}</dd></div>
       <div><dt>${helpTerm("轨道距离", "行星与恒星的平均距离。距离越远通常越冷，但也会和恒星光度一起决定实际环境。")}</dt><dd>${planet.orbitAU} ${helpTerm("AU", "天文单位。1 AU 约等于地球到太阳的平均距离。")}</dd></div>
-      <div><dt>${helpTerm("表观温度", "综合温室效应、潮汐加热和轨道条件后的估算温度。它更接近你在地表会遇到的整体环境。")}</dt><dd>${formatSigned(env.temperatureC, "°C")}</dd></div>
+      <div><dt>${helpTerm("表观温度", buildParameterGuideTooltip("temperatureC", env.temperatureC, "综合温室效应、潮汐加热和轨道条件后的估算温度。它更接近你在地表会遇到的整体环境。"))}</dt><dd>${formatSigned(env.temperatureC, "°C")}</dd></div>
       <div><dt>${helpTerm("平衡温度", "只考虑恒星辐照和反照率、不考虑温室效应时的理论温度。可以用来判断大气的增温作用。")}</dt><dd>${formatSigned(env.equilibriumTempC, "°C")}</dd></div>
-      <div><dt>${helpTerm("水量", "0 到 10 的环境评分，不是绝对海洋体积。数值越高，越容易形成海洋、冰层或稳定水循环。")}</dt><dd>${env.water} / 10</dd></div>
-      <div><dt>${helpTerm("大气", "0 到 10 的大气保留与循环评分。更高通常意味着更强的温室、气候缓冲和云层。")}</dt><dd>${env.atmosphere} / 10</dd></div>
-      <div><dt>${helpTerm("地质活性", "0 到 10 的内部活跃度评分。高地质活性会影响火山、板块活动和长期碳循环。")}</dt><dd>${env.geology} / 10</dd></div>
-      <div><dt>${helpTerm("磁场稳定", "0 到 10 的磁场保护评分。磁场越稳，越能抵御恒星风剥离大气和表面辐射。")}</dt><dd>${env.magneticField} / 10</dd></div>
-      <div><dt>${helpTerm("生命潜力", "0 到 10 的综合生命窗口评分，受温度、水、大气、磁场和轨道稳定共同影响。")}</dt><dd>${env.lifePotential} / 10</dd></div>
+      <div><dt>${helpTerm("水量", buildParameterGuideTooltip("water", env.water, "0 到 10 的环境评分，不是绝对海洋体积。数值越高，越容易形成海洋、冰层或稳定水循环。"))}</dt><dd>${env.water} / 10</dd></div>
+      <div><dt>${helpTerm("大气", buildParameterGuideTooltip("atmosphere", env.atmosphere, "0 到 10 的大气保留与循环评分。更高通常意味着更强的温室、气候缓冲和云层。"))}</dt><dd>${env.atmosphere} / 10</dd></div>
+      <div><dt>${helpTerm("地质活性", buildParameterGuideTooltip("geology", env.geology, "0 到 10 的内部活跃度评分。高地质活性会影响火山、板块活动和长期碳循环。"))}</dt><dd>${env.geology} / 10</dd></div>
+      <div><dt>${helpTerm("磁场稳定", buildParameterGuideTooltip("magneticField", env.magneticField, "0 到 10 的磁场保护评分。磁场越稳，越能抵御恒星风剥离大气和表面辐射。"))}</dt><dd>${env.magneticField} / 10</dd></div>
+      <div><dt>${helpTerm("生命潜力", buildParameterGuideTooltip("lifePotential", env.lifePotential, "0 到 10 的综合生命窗口评分，受温度、水、大气、磁场和轨道稳定共同影响。"))}</dt><dd>${env.lifePotential} / 10</dd></div>
       <div><dt>${helpTerm("重力", "以地球重力 g 为基准。重力越高越利于保住大气，但也会改变生物体型与环境压力。")}</dt><dd>${env.gravityEarth} ${helpTerm("g", "地球表面重力加速度单位。1 g 约等于地球标准重力。")}</dd></div>
       <div><dt>卫星数量</dt><dd>${planet.moonCount}</dd></div>
       <div><dt>星环</dt><dd>${yesNo(planet.ring, "存在", "无")}</dd></div>
