@@ -1,7 +1,15 @@
 import { randomSeedString } from "../core/random.js";
 import { createStarSystem } from "../domain/system/createStarSystem.js";
 import { createAstronomicalClockState, formatAstronomicalClock } from "../domain/system/astronomicalClock.js";
-import { applyGameplayAction, createGameplayPlanetSnapshot, createGameplayPreview, createGameplayState } from "../domain/gameplay/gameplayState.js";
+import {
+  advanceGameplaySimulation,
+  applyGameplayAction,
+  createGameplayPlanetSnapshot,
+  createGameplayPreview,
+  createGameplayState,
+  refreshGameplayMarket,
+  toggleGameplayActionLock,
+} from "../domain/gameplay/gameplayState.js";
 
 export class AppController {
   constructor({ view, renderer }) {
@@ -15,8 +23,11 @@ export class AppController {
     this.clockFrame = 0;
     this.gameplayState = null;
     this.selectedActionId = null;
+    this.selectedActionIds = [];
     this.selectedLineageId = null;
     this.isApplyingAction = false;
+    this.simulationPlaybackTimer = 0;
+    this.simulationSpeedIndex = 0;
   }
 
   start() {
@@ -27,6 +38,9 @@ export class AppController {
       onSelectPlanet: (index) => this.selectPlanet(index),
       onSelectAction: (actionId) => this.previewAction(actionId),
       onConfirmAction: () => this.applySelectedAction(),
+      onRefreshActionMarket: () => this.refreshActionMarket(),
+      onToggleActionLock: (actionId) => this.toggleActionLock(actionId),
+      onCycleSimulationSpeed: () => this.cycleSimulationSpeed(),
       onOpenEvolutionTree: (lineageId) => this.openEvolutionTree(lineageId),
       onCloseEvolutionTree: () => this.closeEvolutionTree(),
     });
@@ -45,7 +59,13 @@ export class AppController {
   }
 
   getGameplayPreview() {
-    if (!this.system || !this.gameplayState || !this.selectedActionId || this.gameplayState.status !== "active") {
+    if (
+      !this.system ||
+      !this.gameplayState ||
+      !this.selectedActionId ||
+      this.gameplayState.status !== "active" ||
+      this.gameplayState.phase === "simulating"
+    ) {
       return null;
     }
 
@@ -57,6 +77,7 @@ export class AppController {
   }
 
   applySeed(seedInput) {
+    this.stopSimulationPlayback();
     const normalizedSeed = String(seedInput ?? "").trim() || randomSeedString();
     this.system = createStarSystem(normalizedSeed);
     this.mode = "system";
@@ -124,28 +145,37 @@ export class AppController {
   }
 
   previewAction(actionId) {
-    if (!this.gameplayState?.actions?.some((action) => action.id === actionId)) {
+    if (this.gameplayState?.phase === "simulating" || !this.gameplayState?.actions?.some((action) => action.id === actionId)) {
       return;
     }
 
     this.selectedActionId = actionId;
+    if (this.selectedActionIds.includes(actionId)) {
+      this.selectedActionIds = this.selectedActionIds.filter((id) => id !== actionId);
+    } else {
+      this.selectedActionIds = [actionId];
+    }
     this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
   }
 
   async applySelectedAction() {
-    if (!this.system || !this.gameplayState || !this.selectedActionId || this.isApplyingAction) {
+    if (!this.system || !this.gameplayState || this.gameplayState.phase === "simulating" || this.isApplyingAction) {
       return;
     }
 
     this.isApplyingAction = true;
 
     try {
+      const actionIds = this.selectedActionIds.length ? this.selectedActionIds : this.selectedActionId ? [this.selectedActionId] : [];
+      if (!actionIds.length) {
+        return;
+      }
+
       this.gameplayState = await applyGameplayAction(
         this.system,
         this.gameplayState,
-        this.selectedActionId,
+        actionIds,
       );
-      this.syncSelections();
       const selectedPlanet = createGameplayPlanetSnapshot(this.system, this.system.planets[this.selectedPlanetIndex], this.gameplayState);
       const isOccupiedPlanet = this.selectedPlanetIndex === this.system.occupiedPlanetIndex;
       this.view.renderPlanet(this.system, selectedPlanet, isOccupiedPlanet, this.gameplayState);
@@ -155,8 +185,80 @@ export class AppController {
       if (this.renderer.isReady()) {
         this.renderer.setFocusPlanet(this.system, selectedPlanet);
       }
+
+      if (this.gameplayState.phase === "simulating") {
+        this.startSimulationPlayback();
+      } else {
+        this.syncSelections();
+      }
     } finally {
       this.isApplyingAction = false;
+    }
+  }
+
+  refreshActionMarket() {
+    if (!this.system || !this.gameplayState || this.gameplayState.phase === "simulating") {
+      return;
+    }
+
+    this.gameplayState = refreshGameplayMarket(this.system, this.gameplayState);
+    this.syncSelections();
+    const selectedPlanet = createGameplayPlanetSnapshot(this.system, this.system.planets[this.selectedPlanetIndex], this.gameplayState);
+    const isOccupiedPlanet = this.selectedPlanetIndex === this.system.occupiedPlanetIndex;
+    this.view.renderPlanet(this.system, selectedPlanet, isOccupiedPlanet, this.gameplayState);
+    this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
+    this.view.applyTheme(selectedPlanet.visuals.theme);
+    this.view.setViewMode(this.mode, selectedPlanet.visuals.theme);
+    if (this.renderer.isReady()) {
+      this.renderer.setFocusPlanet(this.system, selectedPlanet);
+    }
+  }
+
+  toggleActionLock(actionId) {
+    if (!this.gameplayState || this.gameplayState.phase === "simulating") {
+      return;
+    }
+
+    this.gameplayState = toggleGameplayActionLock(this.gameplayState, actionId);
+    this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
+  }
+
+  startSimulationPlayback() {
+    this.stopSimulationPlayback();
+
+    const tick = () => {
+      if (!this.system || !this.gameplayState || this.gameplayState.phase !== "simulating") {
+        this.stopSimulationPlayback();
+        return;
+      }
+
+      this.gameplayState = advanceGameplaySimulation(this.gameplayState);
+      const selectedPlanet = createGameplayPlanetSnapshot(this.system, this.system.planets[this.selectedPlanetIndex], this.gameplayState);
+      const isOccupiedPlanet = this.selectedPlanetIndex === this.system.occupiedPlanetIndex;
+      this.view.renderPlanet(this.system, selectedPlanet, isOccupiedPlanet, this.gameplayState);
+      this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), null);
+      this.view.applyTheme(selectedPlanet.visuals.theme);
+      this.view.setViewMode(this.mode, selectedPlanet.visuals.theme);
+      if (this.renderer.isReady()) {
+        this.renderer.setFocusPlanet(this.system, selectedPlanet);
+      }
+
+      if (this.gameplayState.phase === "simulating") {
+        this.simulationPlaybackTimer = window.setTimeout(tick, this.getSimulationPlaybackDelay());
+      } else {
+        this.stopSimulationPlayback();
+        this.syncSelections();
+        this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
+      }
+    };
+
+    this.simulationPlaybackTimer = window.setTimeout(tick, this.getSimulationPlaybackDelay());
+  }
+
+  stopSimulationPlayback() {
+    if (this.simulationPlaybackTimer) {
+      window.clearTimeout(this.simulationPlaybackTimer);
+      this.simulationPlaybackTimer = 0;
     }
   }
 
@@ -183,9 +285,11 @@ export class AppController {
     const lineages = this.gameplayState?.lineages ?? [];
     if (!actions.length) {
       this.selectedActionId = null;
+      this.selectedActionIds = [];
     } else if (!actions.some((action) => action.id === this.selectedActionId)) {
       this.selectedActionId = actions[0].id;
     }
+    this.selectedActionIds = this.selectedActionIds.filter((actionId) => actions.some((action) => action.id === actionId));
 
     if (this.selectedLineageId && !lineages.some((lineage) => lineage.id === this.selectedLineageId)) {
       this.selectedLineageId = null;
@@ -195,8 +299,35 @@ export class AppController {
   getGameplaySelections() {
     return {
       selectedActionId: this.selectedActionId,
+      selectedActionIds: this.selectedActionIds,
       selectedLineageId: this.selectedLineageId,
+      simulationSpeedMultiplier: this.getSimulationSpeedMultiplier(),
+      simulationSpeedLabel: this.getSimulationSpeedLabel(),
     };
+  }
+
+  getSimulationSpeedMultiplier() {
+    return [1, 2, 3][this.simulationSpeedIndex] ?? 1;
+  }
+
+  getSimulationPlaybackDelay() {
+    return Math.round(3000 / this.getSimulationSpeedMultiplier());
+  }
+
+  getSimulationSpeedLabel() {
+    return `${this.getSimulationSpeedMultiplier()}x`;
+  }
+
+  cycleSimulationSpeed() {
+    this.simulationSpeedIndex = (this.simulationSpeedIndex + 1) % 3;
+    if (!this.gameplayState) {
+      return;
+    }
+
+    this.view.renderGameplay(this.gameplayState, this.getGameplaySelections(), this.getGameplayPreview());
+    if (this.gameplayState.phase === "simulating") {
+      this.startSimulationPlayback();
+    }
   }
 
   resetAstronomicalClock(planet) {

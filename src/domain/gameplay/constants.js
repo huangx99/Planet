@@ -43,8 +43,11 @@ export const STAGES = [
   },
 ];
 
-export const TURN_LIMIT = 200;
-export const PLANET_SHAPING_TURNS = 10;
+export const TURN_LIMIT = 40;
+export const TIME_LIMIT_YEARS = 3200;
+export const PLANET_SHAPING_YEARS = 120;
+export const DEFAULT_SIMULATION_YEARS = 32;
+export const MAX_SELECTED_ACTIONS = 1;
 
 export const PROGRESS_LABELS = {
   terraform: "塑形进度",

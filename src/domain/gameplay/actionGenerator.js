@@ -3,6 +3,7 @@ import { createPRNG } from "../../core/random.js";
 import { getGuideStatus, getParameterGuide, PARAMETER_GUIDES } from "./parameterGuides.js";
 import { PROGRESS_LABELS, getNextStage } from "./constants.js";
 import { ISSUER_TYPE_LABELS, scanActionIssuers } from "./actionIssuers.js";
+import { compileActionEffectBundle } from "./actionEffectSystem.js";
 
 const PARAMETER_KEYS = ["temperatureC", "water", "atmosphere", "geology", "magneticField", "lifePotential"];
 
@@ -956,6 +957,26 @@ function buildCandidate(seedKey, stage, stageIndex, issuer, operation, index, en
     civilizationEffects[civilizationStatKey] += civilizationGain;
   }
 
+  const effectBundle = compileActionEffectBundle({
+    issuer,
+    operation,
+    intent,
+    method,
+    scale,
+    risk,
+    stageIndex,
+    primaryKey,
+    secondaryKey,
+    costKey,
+    effects,
+    progress,
+    lineageEffects,
+    civilizationEffects,
+    nicheBonus,
+    focusNicheLabel: issuer.focusNicheLabel,
+    focusLineageLabel: issuer.focusLineageLabel,
+  });
+
   const summary = buildActionSummary({
     effects,
     progress,
@@ -973,6 +994,10 @@ function buildCandidate(seedKey, stage, stageIndex, issuer, operation, index, en
   const title = readableActionTitle(issuer, operation);
   const issuerSourceLabel = issuer.sourceLabel ?? ISSUER_TYPE_LABELS[issuer.type] ?? "世界";
   const cardSourceKey = issuer.issuerMode === "evolution" ? "evolution" : issuer.type;
+  const mechanicTagLabel = effectBundle.effectKeywords.join(" · ");
+  const lineageSubtitleTail = mechanicTagLabel || issuer.formLabel || "生物体";
+  const civilizationSubtitleTail = mechanicTagLabel || issuerLabelForCivilization(issuer);
+  const genericSubtitleTail = mechanicTagLabel || "机制干预";
 
   return {
     id: `${stage.key}:${issuer.key}:${operation.key}:${variantKey}`,
@@ -983,26 +1008,29 @@ function buildCandidate(seedKey, stage, stageIndex, issuer, operation, index, en
     title,
     cardSubtitle:
       issuer.type === "lineage" && issuer.evolutionBranchLabel && (issuer.evolutionLevel ?? 0) > 0
-        ? `${issuerSourceLabel}发牌 · ${issuer.shortLabel} · ${issuer.formLabel ?? "生物体"} · ${issuer.evolutionBranchLabel} L${issuer.evolutionLevel}`
+        ? `${issuerSourceLabel}发牌 · ${issuer.shortLabel} · ${lineageSubtitleTail}`
         : issuer.type === "civilization"
-          ? `${ISSUER_TYPE_LABELS[issuer.type]}发牌 · ${issuer.shortLabel} · ${issuerLabelForCivilization(issuer)}`
-        : `${issuerSourceLabel}发牌 · ${issuer.shortLabel}`,
+          ? `${ISSUER_TYPE_LABELS[issuer.type]}发牌 · ${issuer.shortLabel} · ${civilizationSubtitleTail}`
+        : `${issuerSourceLabel}发牌 · ${issuer.shortLabel} · ${genericSubtitleTail}`,
     contextSummary:
       issuer.type === "lineage" && issuer.evolutionBranchLabel && (issuer.evolutionLevel ?? 0) > 0
-        ? `来源：${issuer.label}（${issuerSourceLabel}）。当前形态：${issuer.formLabel ?? "生物体"}。当前分支：${issuer.evolutionBranchLabel} L${issuer.evolutionLevel}。出现原因：${issuer.reason} ${ignoreSummary}`
+        ? `来源：${issuer.label}（${issuerSourceLabel}）。当前形态：${issuer.formLabel ?? "生物体"}。当前分支：${issuer.evolutionBranchLabel} L${issuer.evolutionLevel}。机制：${effectBundle.mechanicSummary || "直接改变环境与演化趋势"}。${effectBundle.conditionSummary ? ` 条件：${effectBundle.conditionSummary}。` : ""} 出现原因：${issuer.reason} ${ignoreSummary}`
         : issuer.type === "civilization"
-          ? `来源：${issuer.label}（${ISSUER_TYPE_LABELS[issuer.type]}）。当前文明焦点：${issuerLabelForCivilization(issuer)}。出现原因：${issuer.reason} ${ignoreSummary}`
-        : `来源：${issuer.label}（${issuerSourceLabel}）。出现原因：${issuer.reason} ${ignoreSummary}`,
-    flavor: `${operation.flavor} ${intent.flavor} ${method.flavor} ${scale.flavor} ${risk.flavor} ${lineageProfile?.flavor ?? civilizationProfile?.flavor ?? ""} ${issuer.reason}`.trim(),
+          ? `来源：${issuer.label}（${ISSUER_TYPE_LABELS[issuer.type]}）。当前文明焦点：${issuerLabelForCivilization(issuer)}。机制：${effectBundle.mechanicSummary || "直接改变文明与环境趋势"}。${effectBundle.conditionSummary ? ` 条件：${effectBundle.conditionSummary}。` : ""} 出现原因：${issuer.reason} ${ignoreSummary}`
+        : `来源：${issuer.label}（${issuerSourceLabel}）。机制：${effectBundle.mechanicSummary || "直接改变系统趋势"}。${effectBundle.conditionSummary ? ` 条件：${effectBundle.conditionSummary}。` : ""} 出现原因：${issuer.reason} ${ignoreSummary}`,
+    flavor: `${operation.flavor} ${effectBundle.mechanicSummary || ""} ${intent.flavor} ${method.flavor} ${scale.flavor} ${risk.flavor} ${lineageProfile?.flavor ?? civilizationProfile?.flavor ?? ""} ${issuer.reason}`.trim(),
     effects,
     progress,
     lineageEffects,
     civilizationEffects,
+    trackerEffects: effectBundle.trackerEffects,
     nicheBonus,
     focusNicheKey: issuer.focusNicheKey ?? null,
     focusLineageId: issuer.focusLineageId ?? null,
-    positiveEffects: summary.positive,
-    negativeEffects: summary.negative,
+    positiveEffects: effectBundle.positiveHighlights.length ? effectBundle.positiveHighlights : summary.positive,
+    negativeEffects: effectBundle.negativeHighlights.length ? effectBundle.negativeHighlights : summary.negative,
+    effectKeywords: effectBundle.effectKeywords,
+    effectBundle,
     ignoredConsequences,
     pressureTag: issuer.pressure,
     drawWeight: roundTo(
@@ -1089,29 +1117,39 @@ function selectCards(candidatePool, rand, count = 5) {
   return selected;
 }
 
-export function drawActionCards(seedKey, stage, worldModel, stageIndex, { environment, lineages, targetPlanetName, guideSet = PARAMETER_GUIDES }) {
+function inferCivilizationMetrics(worldModel) {
+  return worldModel.civilization.metrics.reduce((result, metric) => {
+    if (metric.label === "凝聚") {
+      result.cohesion = metric.value;
+    } else if (metric.label === "科研") {
+      result.science = metric.value;
+    } else if (metric.label === "工业") {
+      result.industry = metric.value;
+    } else if (metric.label === "远航") {
+      result.astral = metric.value;
+    }
+    return result;
+  }, {});
+}
+
+export function generateActionCandidates(seedKey, stage, worldModel, stageIndex, {
+  environment,
+  lineages,
+  targetPlanetName,
+  civilization = null,
+  guideSet = PARAMETER_GUIDES,
+}) {
   const issuers = scanActionIssuers({
     targetPlanetName,
     environment,
     worldModel,
     lineages,
-    civilization: worldModel.civilization.metrics.reduce((result, metric) => {
-      if (metric.label === "凝聚") {
-        result.cohesion = metric.value;
-      } else if (metric.label === "科研") {
-        result.science = metric.value;
-      } else if (metric.label === "工业") {
-        result.industry = metric.value;
-      } else if (metric.label === "远航") {
-        result.astral = metric.value;
-      }
-      return result;
-    }, {}),
+    civilization: civilization ?? inferCivilizationMetrics(worldModel),
     stageIndex,
     guideSet,
   });
 
-  const candidatePool = issuers.flatMap((issuer, issuerIndex) =>
+  return issuers.flatMap((issuer, issuerIndex) =>
     candidateOperations(issuer, stageIndex).flatMap((operation, operationIndex) =>
       INTENT_VARIANTS.flatMap((_, intentIndex) =>
         METHOD_VARIANTS.flatMap((_, methodIndex) =>
@@ -1131,6 +1169,10 @@ export function drawActionCards(seedKey, stage, worldModel, stageIndex, { enviro
       ),
     ),
   );
+}
+
+export function drawActionCards(seedKey, stage, worldModel, stageIndex, options) {
+  const candidatePool = generateActionCandidates(seedKey, stage, worldModel, stageIndex, options);
 
   const rand = createPRNG(`${seedKey}:draw`);
   return selectCards(candidatePool, rand, 5);

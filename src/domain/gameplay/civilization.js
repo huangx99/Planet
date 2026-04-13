@@ -38,7 +38,7 @@ export function createInitialCivilizationState() {
   };
 }
 
-export function advanceCivilization(civilization, { stageIndex, action, lineages, environment, ecosystem }) {
+export function advanceCivilization(civilization, { stageIndex, action, lineages, environment, ecosystem, progressionBonuses = null }) {
   const thinkingLineages = lineages.filter((lineage) => lineage.active);
   const averageCognition = average(thinkingLineages.map((lineage) => lineage.cognition ?? 0));
   const averageTechnology = average(thinkingLineages.map((lineage) => lineage.technology ?? 0));
@@ -58,6 +58,7 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
   }
 
   const effects = action?.civilizationEffects ?? {};
+  const passiveEffects = progressionBonuses?.civilizationEffects ?? {};
   const dominantNiche = ecosystem.dominantNiche?.key ?? "";
   const littoralBonus = dominantNiche === "littoral" ? 0.06 : 0;
   const continentalBonus = dominantNiche === "continental" ? 0.08 : 0;
@@ -79,6 +80,7 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
           Math.max(0, (averageCognition - 3.2) * 0.07) +
           sapientFactor * 0.16 +
           (effects.cohesion ?? 0) +
+          (passiveEffects.cohesion ?? 0) +
           littoralBonus -
           civilizationDrag * 0.8 -
           cognitionStress -
@@ -94,6 +96,7 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
           Math.max(0, (averageCognition - 3.6) * 0.08) +
           sapientFactor * 0.1 +
           (effects.science ?? 0) +
+          (passiveEffects.science ?? 0) +
           (environment.magneticField >= 5 ? 0.04 : 0) -
           civilizationDrag * 0.72 -
           cognitionStress,
@@ -110,6 +113,7 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
               Math.max(0, (civilization.cohesion - 2.8) * 0.03) +
               sapientFactor * 0.08 +
               (effects.industry ?? 0) +
+              (passiveEffects.industry ?? 0) +
               continentalBonus -
               civilizationDrag * 0.86 -
               technologyStress
@@ -127,6 +131,7 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
               Math.max(0, (civilization.science - 4) * 0.04) +
               starfaringFactor * 0.14 +
               (effects.astral ?? 0) +
+              (passiveEffects.astral ?? 0) +
               (environment.magneticField >= 5 ? 0.03 : 0) -
               civilizationDrag -
               technologyStress * 0.8
@@ -139,7 +144,7 @@ export function advanceCivilization(civilization, { stageIndex, action, lineages
   };
 }
 
-export function buildCivilizationSummary(civilization, stageIndex, ecosystem) {
+export function buildCivilizationSummary(civilization, stageIndex, ecosystem, progressionTraits = []) {
   const dominantNicheLabel = ecosystem.dominantNiche?.label ?? "";
   const metrics = [
     metric("凝聚", civilization.cohesion),
@@ -153,7 +158,7 @@ export function buildCivilizationSummary(civilization, stageIndex, ecosystem) {
       statusLabel: "尚无智慧霸权",
       milestone: "复杂神经、工具和长期叙事仍未稳定出现。",
       detail: "当前还是生态和谱系主导的时代，智慧只是潜势。",
-      traits: dominantNicheLabel ? [`${dominantNicheLabel}母域`] : [],
+      traits: [...(dominantNicheLabel ? [`${dominantNicheLabel}母域`] : []), ...progressionTraits].slice(0, 4),
       metrics,
     };
   }
@@ -179,7 +184,7 @@ export function buildCivilizationSummary(civilization, stageIndex, ecosystem) {
     statusLabel,
     milestone,
     detail: `${statusLabel} 当前扎根于 ${dominantNicheLabel || "母星核心生态位"}。`,
-    traits: topMetricTraits(civilization, dominantNicheLabel),
+    traits: [...topMetricTraits(civilization, dominantNicheLabel), ...progressionTraits].filter((value, index, array) => array.indexOf(value) === index).slice(0, 4),
     metrics,
   };
 }

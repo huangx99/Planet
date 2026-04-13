@@ -85,6 +85,16 @@ function effectLabel(key) {
     geology: "地质",
     magneticField: "磁场",
     lifePotential: "生机",
+    cohesion: "凝聚",
+    science: "科研",
+    industry: "工业",
+    astral: "远航",
+    terraform: "塑形",
+    microbes: "微生物",
+    ecosystems: "生态",
+    intelligence: "智慧",
+    civilization: "文明",
+    interstellar: "星际",
   }[key] ?? key;
 }
 
@@ -93,6 +103,19 @@ function effectUnit(key) {
 }
 
 function renderActionEffectChips(action) {
+  if (action?.effectKeywords?.length) {
+    return action.effectKeywords
+      .slice(0, 3)
+      .map(
+        (keyword, index) => `
+          <span class="action-effect-chip ${index === 0 ? "is-positive" : ""}">
+            ${keyword}
+          </span>
+        `,
+      )
+      .join("");
+  }
+
   return Object.entries(action?.effects ?? {})
     .filter(([, value]) => Math.abs(value) >= 0.1)
     .sort((left, right) => Math.abs(right[1]) - Math.abs(left[1]))
@@ -105,6 +128,325 @@ function renderActionEffectChips(action) {
       `,
     )
     .join("");
+}
+
+function progressionBranchLabel(branch) {
+  return {
+    cohesion: "协作系",
+    ecology: "生态系",
+    expansion: "远拓系",
+    industry: "工业系",
+    science: "科研系",
+    astral: "轨道系",
+  }[branch] ?? branch;
+}
+
+function renderProgressionNodes(nodes = []) {
+  if (!nodes.length) {
+    return `<article class="progression-node progression-node-empty"><strong>尚未出现</strong><span>达到时代门槛后会开放新的树节点。</span></article>`;
+  }
+
+  const branches = [...new Set(nodes.map((node) => node.branch))];
+  const maxTier = Math.max(...nodes.map((node) => node.tier), 1);
+
+  return branches
+    .map((branch) => {
+      const branchNodes = nodes.filter((node) => node.branch === branch);
+      const cells = Array.from({ length: maxTier }, (_, index) => {
+        const tier = index + 1;
+        const node = branchNodes.find((entry) => entry.tier === tier);
+        return node
+          ? `
+            <article class="progression-node progression-node-${node.status}" data-tooltip="${escapeHtml(node.tooltip ?? node.description ?? "")}">
+              <span class="progression-node-tier">T${node.tier}</span>
+              <strong${tooltipAttr(node.tooltip ?? node.description ?? "")}>${node.label}</strong>
+              <span>${node.statusLabel}</span>
+            </article>
+          `
+          : `<div class="progression-node progression-node-gap" aria-hidden="true"></div>`;
+      }).join("");
+
+      return `
+        <section class="progression-branch">
+          <div class="progression-branch-label">${progressionBranchLabel(branch)}</div>
+          <div class="progression-branch-lane" style="--tier-count:${maxTier}">
+            ${cells}
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+}
+
+function renderRoutePrioritySummary(routePriorities = [], emptyLabel) {
+  if (!routePriorities.length) {
+    return `<span class="progression-route-empty">${emptyLabel}</span>`;
+  }
+
+  return routePriorities
+    .slice(0, 3)
+    .map(
+      (route, index) => `
+        <span class="progression-route-chip ${index === 0 ? "is-primary" : ""}">
+          ${route.label} × ${route.count}
+        </span>
+      `,
+    )
+    .join("");
+}
+
+function progressionStatusWeight(status) {
+  return {
+    unlocked: 3,
+    available: 2,
+    locked: 1,
+  }[status] ?? 0;
+}
+
+function resolveProgressionSelectionId(nodes = [], preferredId = null) {
+  if (!nodes.length) {
+    return null;
+  }
+  if (preferredId && nodes.some((node) => node.id === preferredId)) {
+    return preferredId;
+  }
+
+  return [...nodes]
+    .sort(
+      (left, right) =>
+        progressionStatusWeight(right.status) - progressionStatusWeight(left.status) ||
+        right.tier - left.tier ||
+        left.label.localeCompare(right.label, "zh-Hans-CN"),
+    )[0]?.id ?? nodes[0].id;
+}
+
+function buildProgressionConstellationLayout(nodes = []) {
+  const branches = [...new Set(nodes.map((node) => node.branch))].sort((left, right) => left.localeCompare(right, "zh-Hans-CN"));
+  const maxTier = Math.max(...nodes.map((node) => node.tier), 1);
+  const branchCount = Math.max(branches.length, 1);
+  const coreRadius = 78;
+  const firstRingRadius = 168;
+  const radiusStep = Math.max(112, Math.round(540 / Math.max(maxTier, 3)));
+  const outerRadius = firstRingRadius + Math.max(maxTier - 1, 0) * radiusStep + 120;
+  const width = Math.max(1080, outerRadius * 2 + 260 + branchCount * 12);
+  const height = Math.max(1080, outerRadius * 2 + 260);
+  const center = { x: width / 2, y: height / 2 };
+  const nodesByBranch = branches.map((branch) => ({
+    branch,
+    nodes: nodes
+      .filter((node) => node.branch === branch)
+      .sort((left, right) => left.tier - right.tier || left.label.localeCompare(right.label, "zh-Hans-CN")),
+  }));
+
+  const positions = nodesByBranch.flatMap(({ branch, nodes: branchNodes }, branchIndex) => {
+    const angle = -Math.PI / 2 + (Math.PI * 2 * branchIndex) / branchCount;
+
+    return branchNodes.map((node, index) => {
+      const radius = firstRingRadius + (node.tier - 1) * radiusStep;
+      const spreadMagnitude = branchNodes.length > 1 ? (index - (branchNodes.length - 1) / 2) * 18 : 0;
+      const tangent = angle + Math.PI / 2;
+      const size = node.status === "unlocked" ? 84 : node.status === "available" ? 76 : 70;
+      return {
+        node,
+        branch,
+        angle,
+        x: center.x + Math.cos(angle) * radius + Math.cos(tangent) * spreadMagnitude,
+        y: center.y + Math.sin(angle) * radius + Math.sin(tangent) * spreadMagnitude,
+        size,
+      };
+    });
+  });
+
+  const positionById = new Map(positions.map((entry) => [entry.node.id, entry]));
+  const lines = positions.flatMap((entry) => {
+    const branchNodes = nodesByBranch.find((item) => item.branch === entry.branch)?.nodes ?? [];
+    const previousNode = [...branchNodes]
+      .filter((node) => node.tier < entry.node.tier)
+      .sort((left, right) => right.tier - left.tier)[0] ?? null;
+    const source = previousNode ? positionById.get(previousNode.id) : null;
+    const sourceX = source?.x ?? center.x;
+    const sourceY = source?.y ?? center.y;
+    const targetX = entry.x;
+    const targetY = entry.y;
+    const dx = targetX - sourceX;
+    const dy = targetY - sourceY;
+    const distance = Math.max(Math.hypot(dx, dy), 1);
+    const sourceRadius = source ? source.size / 2 - 2 : coreRadius - 4;
+    const targetRadius = entry.size / 2 - 2;
+
+    return [{
+      id: entry.node.id,
+      sourceX: sourceX + (dx / distance) * sourceRadius,
+      sourceY: sourceY + (dy / distance) * sourceRadius,
+      targetX: targetX - (dx / distance) * targetRadius,
+      targetY: targetY - (dy / distance) * targetRadius,
+      isPrimary: entry.node.status !== "locked",
+    }];
+  });
+
+  return {
+    width,
+    height,
+    center,
+    coreRadius,
+    maxTier,
+    firstRingRadius,
+    radiusStep,
+    positions,
+    lines,
+  };
+}
+
+function summarizeProgressionPassives(node) {
+  const parts = [];
+  Object.entries(node.passives?.civilizationEffects ?? {}).forEach(([key, value]) => {
+    if (value > 0) {
+      parts.push(`${effectLabel(key)} +${value.toFixed(2).replace(/\.00$/, "")}`);
+    }
+  });
+  if ((node.passives?.starEnergyBonus ?? 0) > 0) {
+    parts.push(`星能回收 +${node.passives.starEnergyBonus}`);
+  }
+  if (node.passives?.trait) {
+    parts.push(`特质：${node.passives.trait}`);
+  }
+  return parts.length ? parts.join(" · ") : "当前节点以路线偏置和长期被动加成为主。";
+}
+
+function summarizeProgressionFocus(node) {
+  const segments = [];
+  if (node.focus?.civilizationKey) {
+    segments.push(`主拉升 ${effectLabel(node.focus.civilizationKey)}`);
+  }
+  if (node.focus?.environmentKey) {
+    segments.push(`偏好 ${effectLabel(node.focus.environmentKey)}`);
+  }
+  if ((node.focus?.progressKeys ?? []).length) {
+    segments.push(`推动 ${(node.focus.progressKeys ?? []).map((key) => effectLabel(key)).join(" / ")}`);
+  }
+  if ((node.focus?.sourceKeys ?? []).length) {
+    segments.push(`更常出现 ${(node.focus.sourceKeys ?? []).map((key) => ({
+      planet: "星球卡",
+      environment: "环境卡",
+      evolution: "进化卡",
+      lineage: "生命卡",
+      civilization: "文明卡",
+    }[key] ?? key)).join(" / ")}`);
+  }
+  return segments.join(" · ") || "当前节点没有额外路线说明。";
+}
+
+function renderProgressionTreeLauncher(treeKey, treeLabel, nodes = [], selectedNodeId = null) {
+  if (!nodes.length) {
+    return `<article class="progression-node progression-node-empty"><strong>尚未出现</strong><span>达到时代门槛后会开放新的树节点。</span></article>`;
+  }
+
+  const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? nodes[0];
+  const unlockedCount = nodes.filter((node) => node.status === "unlocked").length;
+  const availableCount = nodes.filter((node) => node.status === "available").length;
+
+  return `
+    <section class="progression-tree-launcher">
+      <div class="progression-tree-launcher-copy">
+        <strong>${selectedNode.label}</strong>
+        <span>${selectedNode.statusLabel} · ${progressionBranchLabel(selectedNode.branch)} · T${selectedNode.tier}</span>
+        <p>已点亮 ${unlockedCount} 个节点，可点亮 ${availableCount} 个节点。点击按钮后在弹窗中查看完整路线图和右侧详情。</p>
+      </div>
+      <button class="lineage-tree-button progression-tree-button" type="button" data-open-progression-tree="${treeKey}">展开${treeLabel}</button>
+    </section>
+  `;
+}
+
+function renderProgressionTreeModal(treeLabel, nodes = [], selectedNodeId = null, routePriorities = []) {
+  if (!nodes.length) {
+    return "";
+  }
+
+  const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? nodes[0];
+  const { width, height, center, coreRadius, maxTier, firstRingRadius, radiusStep, positions, lines } = buildProgressionConstellationLayout(nodes);
+
+  return `
+    <div class="evolution-modal-layout progression-modal-layout">
+      <section class="constellation-stage">
+        <div class="evolution-modal-copy">
+          <p class="eyebrow">${treeLabel === "文明树" ? "Civilization Tree" : "Technology Tree"}</p>
+          <h3>${treeLabel}路线图</h3>
+          <p>中心是当前路线核心，节点按分支向外辐射。点任意节点，右侧会显示解锁条件、路线偏向和长期收益。</p>
+          <div class="progression-route-summary progression-route-summary-modal">
+            ${renderRoutePrioritySummary(routePriorities, "当前路线还没有明显偏向")}
+          </div>
+        </div>
+        <div class="constellation-canvas progression-tree-canvas">
+          <div class="constellation-toolbar">
+            <button class="constellation-zoom-button" type="button" data-zoom-action="out">缩小</button>
+            <button class="constellation-zoom-button" type="button" data-zoom-action="reset">适配</button>
+            <button class="constellation-zoom-button" type="button" data-zoom-action="in">放大</button>
+            <span class="constellation-toolbar-tip">滚轮缩放，拖拽平移，点击节点查看右侧详情</span>
+          </div>
+          <div class="constellation-viewport" data-width="${width}" data-height="${height}">
+            <div class="constellation-surface progression-tree-surface" style="width:${width}px; height:${height}px" data-width="${width}" data-height="${height}">
+              <svg class="constellation-links" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
+                ${Array.from({ length: maxTier }, (_, index) => {
+                  const radius = firstRingRadius + index * radiusStep;
+                  return `<circle class="progression-tier-ring" cx="${center.x}" cy="${center.y}" r="${radius}"></circle>`;
+                }).join("")}
+                ${lines
+                  .map(
+                    (line) => `
+                      <path
+                        class="constellation-link ${line.id === selectedNode.id ? "is-selected" : ""} ${line.isPrimary ? "" : "is-root"}"
+                        d="M ${line.sourceX} ${line.sourceY} L ${line.targetX} ${line.targetY}"
+                      ></path>
+                    `,
+                  )
+                  .join("")}
+              </svg>
+              <div class="constellation-core progression-tree-core" style="left:${center.x}px; top:${center.y}px; width:${coreRadius * 2}px; height:${coreRadius * 2}px">
+                <strong>${treeLabel}</strong>
+                <span>路线核心</span>
+              </div>
+              ${positions
+                .map(
+                  ({ node, x, y, size }) => `
+                    <button
+                      class="constellation-node progression-tree-node progression-tree-node-${node.status} ${node.id === selectedNode.id ? "is-selected" : ""}"
+                      type="button"
+                      data-progression-node-id="${node.id}"
+                      style="left:${x}px; top:${y}px; width:${size}px; height:${size}px"
+                      data-tooltip="${escapeHtml(node.tooltip ?? node.description ?? "")}"
+                    >
+                      <span class="constellation-node-name">${node.label}</span>
+                      <span class="constellation-node-meta">T${node.tier} · ${progressionBranchLabel(node.branch)}</span>
+                    </button>
+                  `,
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+      </section>
+      <aside class="constellation-detail progression-tree-detail">
+        <div class="constellation-detail-head">
+          <p class="eyebrow">${treeLabel === "文明树" ? "Route Intel" : "Project Intel"}</p>
+          <h3>${selectedNode.label}</h3>
+          <span>${selectedNode.statusLabel} · ${progressionBranchLabel(selectedNode.branch)} · T${selectedNode.tier}</span>
+        </div>
+        <p class="constellation-detail-copy">${selectedNode.description}</p>
+        <div class="constellation-detail-section">
+          <strong>解锁条件</strong>
+          <p>${selectedNode.unlockHint}</p>
+        </div>
+        <div class="constellation-detail-section">
+          <strong>路线偏向</strong>
+          <p>${summarizeProgressionFocus(selectedNode)}</p>
+        </div>
+        <div class="constellation-detail-section">
+          <strong>长期收益</strong>
+          <p>${summarizeProgressionPassives(selectedNode)}</p>
+        </div>
+      </aside>
+    </div>
+  `;
 }
 
 function renderParameterGuide(guide) {
@@ -546,6 +888,10 @@ export class AppView {
     this.civilizationMilestone = this.rootElement.querySelector("#civilization-milestone");
     this.civilizationTraits = this.rootElement.querySelector("#civilization-traits");
     this.civilizationMetrics = this.rootElement.querySelector("#civilization-metrics");
+    this.civilizationRouteSummary = this.rootElement.querySelector("#civilization-route-summary");
+    this.technologyRouteSummary = this.rootElement.querySelector("#technology-route-summary");
+    this.civilizationTree = this.rootElement.querySelector("#civilization-tree");
+    this.technologyTree = this.rootElement.querySelector("#technology-tree");
     this.trendChart = this.rootElement.querySelector("#trend-chart");
     this.trendLegend = this.rootElement.querySelector("#trend-legend");
     this.compositionChart = this.rootElement.querySelector("#composition-chart");
@@ -554,7 +900,9 @@ export class AppView {
     this.actionList = this.rootElement.querySelector("#action-list");
     this.actionMeta = this.rootElement.querySelector("#action-meta");
     this.actionGenerator = this.rootElement.querySelector("#action-generator");
+    this.actionRefresh = this.rootElement.querySelector("#action-refresh");
     this.actionDetail = this.rootElement.querySelector("#action-detail");
+    this.simulationTerminal = this.rootElement.querySelector("#simulation-terminal");
     this.actionDetailTitle = this.rootElement.querySelector("#action-detail-title");
     this.actionDetailFlavor = this.rootElement.querySelector("#action-detail-flavor");
     this.actionDetailContext = this.rootElement.querySelector("#action-detail-context");
@@ -591,6 +939,17 @@ export class AppView {
       dragStartY: 0,
       dragOffsetX: 0,
       dragOffsetY: 0,
+    };
+    this.lastGameplayState = null;
+    this.lastGameplaySelections = {};
+    this.lastGameplayPreview = null;
+    this.selectedProgressionNodeIds = {
+      civilization: null,
+      technology: null,
+    };
+    this.progressionModalState = {
+      treeKey: null,
+      selectedNodeId: null,
     };
     this.setSessionStarted(false);
     this.setPanelOpen(!this.mobileMediaQuery.matches);
@@ -744,6 +1103,24 @@ export class AppView {
                   </div>
                   <div id="civilization-traits" class="world-tag-row"></div>
                   <div id="civilization-metrics" class="civilization-metric-row"></div>
+                  <div class="progression-panel">
+                    <article class="progression-tree-block">
+                      <div class="chart-head">
+                        <strong>文明树</strong>
+                        <span>决定制度与社会走向</span>
+                      </div>
+                      <div id="civilization-route-summary" class="progression-route-summary"></div>
+                      <div id="civilization-tree" class="progression-tree-grid"></div>
+                    </article>
+                    <article class="progression-tree-block">
+                      <div class="chart-head">
+                        <strong>科技树</strong>
+                        <span>决定科研与跃迁路线</span>
+                      </div>
+                      <div id="technology-route-summary" class="progression-route-summary"></div>
+                      <div id="technology-tree" class="progression-tree-grid"></div>
+                    </article>
+                  </div>
                 </div>
                 <section class="telemetry-grid">
                   <article class="chart-card">
@@ -823,8 +1200,12 @@ export class AppView {
                 <p class="eyebrow">Planetary Actions</p>
                 <span id="action-meta">当前星球、环境与生物会共同发出 5 张世界响应卡</span>
               </div>
-              <span id="action-generator" class="action-generator">状态驱动发牌</span>
+              <div class="action-head-tools">
+                <span id="action-generator" class="action-generator">状态驱动发牌</span>
+                <button id="action-refresh" class="action-refresh" type="button">刷新商店</button>
+              </div>
             </header>
+            <section id="simulation-terminal" class="simulation-terminal"></section>
             <section id="action-detail" class="action-detail">
               <div class="action-detail-head">
                 <div>
@@ -873,7 +1254,19 @@ export class AppView {
     `;
   }
 
-  bindEvents({ onSubmitSeed, onRandomSeed, onSelectMode, onSelectPlanet, onSelectAction, onConfirmAction, onOpenEvolutionTree, onCloseEvolutionTree }) {
+  bindEvents({
+    onSubmitSeed,
+    onRandomSeed,
+    onSelectMode,
+    onSelectPlanet,
+    onSelectAction,
+    onConfirmAction,
+    onRefreshActionMarket,
+    onToggleActionLock,
+    onCycleSimulationSpeed,
+    onOpenEvolutionTree,
+    onCloseEvolutionTree,
+  }) {
     this.applyButton.addEventListener("click", () => onSubmitSeed(this.seedInput.value));
     this.randomButton.addEventListener("click", () => onRandomSeed());
     this.seedInput.addEventListener("keydown", (event) => {
@@ -893,6 +1286,12 @@ export class AppView {
       onSelectPlanet(Number(item.dataset.planetIndex));
     });
     this.actionList.addEventListener("click", (event) => {
+      const lock = event.target.closest("[data-action-lock]");
+      if (lock) {
+        onToggleActionLock(lock.dataset.actionLock);
+        return;
+      }
+
       const action = event.target.closest("[data-action-id]");
       if (!action) {
         return;
@@ -907,6 +1306,30 @@ export class AppView {
       }
 
       onOpenEvolutionTree(lineage.dataset.lineageId);
+    });
+    this.civilizationTree?.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-open-progression-tree]");
+      if (!this.lastGameplayState) {
+        return;
+      }
+      if (!button) {
+        return;
+      }
+      this.progressionModalState.treeKey = "civilization";
+      this.progressionModalState.selectedNodeId = this.selectedProgressionNodeIds.civilization;
+      this.renderGameplay(this.lastGameplayState, this.lastGameplaySelections, this.lastGameplayPreview);
+    });
+    this.technologyTree?.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-open-progression-tree]");
+      if (!this.lastGameplayState) {
+        return;
+      }
+      if (!button) {
+        return;
+      }
+      this.progressionModalState.treeKey = "technology";
+      this.progressionModalState.selectedNodeId = this.selectedProgressionNodeIds.technology;
+      this.renderGameplay(this.lastGameplayState, this.lastGameplaySelections, this.lastGameplayPreview);
     });
     this.evolutionModalContent?.addEventListener("click", (event) => {
       const zoomButton = event.target.closest("[data-zoom-action]");
@@ -923,11 +1346,19 @@ export class AppView {
       }
 
       const lineage = event.target.closest("[data-lineage-id]");
-      if (!lineage) {
+      if (lineage) {
+        onOpenEvolutionTree(lineage.dataset.lineageId);
         return;
       }
 
-      onOpenEvolutionTree(lineage.dataset.lineageId);
+      const progressionNode = event.target.closest("[data-progression-node-id]");
+      if (!progressionNode || !this.lastGameplayState || !this.progressionModalState.treeKey) {
+        return;
+      }
+
+      this.progressionModalState.selectedNodeId = progressionNode.dataset.progressionNodeId;
+      this.selectedProgressionNodeIds[this.progressionModalState.treeKey] = progressionNode.dataset.progressionNodeId;
+      this.renderGameplay(this.lastGameplayState, this.lastGameplaySelections, this.lastGameplayPreview);
     });
     this.evolutionModalContent?.addEventListener(
       "wheel",
@@ -955,19 +1386,54 @@ export class AppView {
       event.preventDefault();
     });
     this.actionConfirm?.addEventListener("click", () => onConfirmAction());
+    this.actionRefresh?.addEventListener("click", () => onRefreshActionMarket());
+    this.simulationTerminal?.addEventListener("click", (event) => {
+      const speedButton = event.target.closest("[data-simulation-speed]");
+      if (!speedButton) {
+        return;
+      }
+
+      onCycleSimulationSpeed();
+    });
     this.evolutionModal?.addEventListener("click", (event) => {
       if (event.target.closest("[data-close-evolution='true']")) {
         this.evolutionCanvasView.dragging = false;
-        onCloseEvolutionTree();
+        if (this.progressionModalState.treeKey) {
+          this.progressionModalState.treeKey = null;
+          this.progressionModalState.selectedNodeId = null;
+          if (this.lastGameplayState) {
+            this.renderGameplay(this.lastGameplayState, this.lastGameplaySelections, this.lastGameplayPreview);
+          }
+        } else {
+          onCloseEvolutionTree();
+        }
       }
     });
-    this.evolutionModalClose?.addEventListener("click", () => onCloseEvolutionTree());
+    this.evolutionModalClose?.addEventListener("click", () => {
+      if (this.progressionModalState.treeKey) {
+        this.progressionModalState.treeKey = null;
+        this.progressionModalState.selectedNodeId = null;
+        if (this.lastGameplayState) {
+          this.renderGameplay(this.lastGameplayState, this.lastGameplaySelections, this.lastGameplayPreview);
+        }
+        return;
+      }
+      onCloseEvolutionTree();
+    });
     this.drawerToggle.addEventListener("click", () => this.togglePanel());
     this.startBriefing?.addEventListener("click", () => this.seedInput.focus());
     window.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         this.evolutionCanvasView.dragging = false;
-        onCloseEvolutionTree();
+        if (this.progressionModalState.treeKey) {
+          this.progressionModalState.treeKey = null;
+          this.progressionModalState.selectedNodeId = null;
+          if (this.lastGameplayState) {
+            this.renderGameplay(this.lastGameplayState, this.lastGameplaySelections, this.lastGameplayPreview);
+          }
+        } else {
+          onCloseEvolutionTree();
+        }
       }
     });
     window.addEventListener("mousemove", (event) => {
@@ -1148,7 +1614,17 @@ export class AppView {
   }
 
   renderGameplay(gameplayState, selections = {}, preview = null) {
-    const { selectedActionId = null, selectedLineageId = null } = selections;
+    this.lastGameplayState = gameplayState;
+    this.lastGameplaySelections = selections;
+    this.lastGameplayPreview = preview;
+
+    const {
+      selectedActionId = null,
+      selectedActionIds = [],
+      selectedLineageId = null,
+      simulationSpeedMultiplier = 1,
+      simulationSpeedLabel = "1x",
+    } = selections;
     if (!gameplayState) {
       this.gameStage.textContent = "待命";
       this.gameTurn.textContent = "-";
@@ -1178,6 +1654,10 @@ export class AppView {
       this.civilizationMilestone.dataset.tooltip = "";
       this.civilizationTraits.innerHTML = "";
       this.civilizationMetrics.innerHTML = "";
+      this.civilizationRouteSummary.innerHTML = "";
+      this.technologyRouteSummary.innerHTML = "";
+      this.civilizationTree.innerHTML = "";
+      this.technologyTree.innerHTML = "";
       this.trendChart.innerHTML = "";
       this.trendLegend.innerHTML = "";
       this.compositionChart.innerHTML = "";
@@ -1201,7 +1681,10 @@ export class AppView {
       this.actionDetailPositive.innerHTML = "<li>暂无数据</li>";
       this.actionDetailNegative.innerHTML = "<li>暂无数据</li>";
       this.actionConfirm.disabled = true;
+      this.actionRefresh.disabled = true;
+      this.actionRefresh.textContent = "刷新商店";
       this.actionList.innerHTML = "";
+      this.simulationTerminal.innerHTML = "";
       this.feedbackTrackers.innerHTML = "";
       this.feedbackList.innerHTML = "";
       this.evolutionModal.dataset.open = "false";
@@ -1209,23 +1692,53 @@ export class AppView {
       this.evolutionModalContent.innerHTML = "";
       this.evolutionCanvasView.initialized = false;
       this.evolutionCanvasView.dragging = false;
-      this.actionMeta.textContent = "当前星球、环境与生物会共同发出 5 张世界响应卡";
-      this.actionGenerator.textContent = "状态驱动发牌";
+      this.selectedProgressionNodeIds.civilization = null;
+      this.selectedProgressionNodeIds.technology = null;
+      this.progressionModalState.treeKey = null;
+      this.progressionModalState.selectedNodeId = null;
+      this.actionMeta.textContent = "星能商店待命";
+      this.actionGenerator.textContent = "待补货";
       return;
     }
 
     const ended = gameplayState.status !== "active";
+    const simulating = gameplayState.phase === "simulating";
     const selectedAction = gameplayState.actions.find((action) => action.id === selectedActionId) ?? gameplayState.actions[0] ?? null;
     const selectedLineage = gameplayState.lineages.find((lineage) => lineage.id === selectedLineageId) ?? null;
+    const civilizationNodes = gameplayState.progressionView?.civilizationTree ?? [];
+    const technologyNodes = gameplayState.progressionView?.technologyTree ?? [];
+    this.selectedProgressionNodeIds.civilization = resolveProgressionSelectionId(civilizationNodes, this.selectedProgressionNodeIds.civilization);
+    this.selectedProgressionNodeIds.technology = resolveProgressionSelectionId(technologyNodes, this.selectedProgressionNodeIds.technology);
+    if (this.progressionModalState.treeKey === "civilization") {
+      this.progressionModalState.selectedNodeId = resolveProgressionSelectionId(civilizationNodes, this.progressionModalState.selectedNodeId);
+    } else if (this.progressionModalState.treeKey === "technology") {
+      this.progressionModalState.selectedNodeId = resolveProgressionSelectionId(technologyNodes, this.progressionModalState.selectedNodeId);
+    }
+    if (this.progressionModalState.treeKey === "civilization" && !civilizationNodes.length) {
+      this.progressionModalState.treeKey = null;
+      this.progressionModalState.selectedNodeId = null;
+    } else if (this.progressionModalState.treeKey === "technology" && !technologyNodes.length) {
+      this.progressionModalState.treeKey = null;
+      this.progressionModalState.selectedNodeId = null;
+    }
+    const selectedCost = selectedAction?.starEnergyCost ?? 0;
+    const canAffordSelected = (gameplayState.economy?.starEnergy ?? 0) >= selectedCost;
+    const lockedActionIds = gameplayState.shopState?.lockedActionIds ?? [];
+    const refreshCost = gameplayState.shopState?.refreshCost ?? 2;
+    const canRefresh = (gameplayState.economy?.starEnergy ?? 0) >= refreshCost;
     this.gameStage.textContent = gameplayState.stageLabel;
-    this.gameTurn.textContent = `第 ${gameplayState.turn} 回合`;
+    this.gameTurn.textContent = simulating
+      ? `${gameplayState.simulation?.currentYearLabel ?? `星历 ${gameplayState.simulatedYears} 年`}`
+      : `第 ${gameplayState.interventionIndex ?? gameplayState.turn} 次干预`;
     this.gameTarget.textContent = gameplayState.targetPlanetName;
     this.gameObjective.textContent = gameplayState.objectiveLabel;
     this.gameObjective.dataset.tooltip = gameplayState.objectiveTooltip ?? "";
     this.gameOutcome.textContent = gameplayState.lastOutcome;
     this.gameOutcome.dataset.state = gameplayState.status;
     this.drawerGameStage.textContent = gameplayState.stageLabel;
-    this.drawerGameTurn.textContent = `第 ${gameplayState.turn} 回合`;
+    this.drawerGameTurn.textContent = simulating
+      ? `${gameplayState.simulation?.currentYearLabel ?? `星历 ${gameplayState.simulatedYears} 年`}`
+      : `第 ${gameplayState.interventionIndex ?? gameplayState.turn} 次干预`;
     this.drawerGameTarget.textContent = gameplayState.targetPlanetName;
     this.drawerGameObjective.textContent = gameplayState.objectiveLabel;
     this.drawerGameObjective.dataset.tooltip = gameplayState.objectiveTooltip ?? "";
@@ -1306,6 +1819,16 @@ export class AppView {
         `,
       )
       .join("");
+    this.civilizationRouteSummary.innerHTML = renderRoutePrioritySummary(
+      gameplayState.progressionView?.routePriorities?.civilization ?? [],
+      "当前还没有稳定的制度路线",
+    );
+    this.technologyRouteSummary.innerHTML = renderRoutePrioritySummary(
+      gameplayState.progressionView?.routePriorities?.technology ?? [],
+      "当前还没有稳定的科技路线",
+    );
+    this.civilizationTree.innerHTML = renderProgressionTreeLauncher("civilization", "文明树", civilizationNodes, this.selectedProgressionNodeIds.civilization);
+    this.technologyTree.innerHTML = renderProgressionTreeLauncher("technology", "科技树", technologyNodes, this.selectedProgressionNodeIds.technology);
     this.trendChart.innerHTML = renderTrendChartSvg(gameplayState.telemetry.trendSeries);
     this.trendLegend.innerHTML = gameplayState.telemetry.trendSeries
       .map(
@@ -1358,10 +1881,16 @@ export class AppView {
     this.drawerGameParameters.innerHTML = guideMarkup;
     this.actionMeta.textContent = ended
       ? `${gameplayState.resultTitle} · 本局已结束`
-      : gameplayState.turn <= 10
-        ? `塑形期内只会收到星球与环境响应卡；第 10 回合末会直接点燃 10 支生命萌芽`
-      : "每回合会收到 5 张世界响应卡；低阶物种主要通过生命进化牌推动分化，高阶智慧生物和文明成熟后才会主动发牌";
-    this.actionGenerator.textContent = gameplayState.generatorSpaceLabel;
+      : simulating
+        ? `推演终端在线 · ${gameplayState.simulation?.progressLabel ?? ""} · 中途环境将自然漂移并触发随机事件`
+        : gameplayState.simulatedYears < 120
+          ? `当前处于行星塑形期；先花星能购买基础卡或生命卡，再启动连续推演 · 已锁 ${lockedActionIds.length}/2`
+          : `先在星能商店购买 1 张卡；文明出现后会逐步开放文明卡与科技卡 · 已锁 ${lockedActionIds.length}/2`;
+    this.actionGenerator.textContent = simulating
+      ? `星历推演 · ${gameplayState.simulation?.selectedActionTitles?.join(" / ") ?? "系统自治"}`
+      : `${gameplayState.generatorSpaceLabel} · 星能 ${gameplayState.economy?.starEnergy ?? 0}/${gameplayState.economy?.starEnergyCap ?? 0}`;
+    this.actionRefresh.disabled = simulating || ended || !canRefresh;
+    this.actionRefresh.textContent = simulating ? "推演中" : `刷新商店 · ${refreshCost} 星能`;
     this.feedbackTrackers.innerHTML = `
       <article class="feedback-tracker" data-state="${gameplayState.trackers.momentum >= 6 ? "positive" : "neutral"}" data-tooltip="${escapeHtml(getGameplayGlossaryTooltip("feedbackTracker", "发展势头"))}">
         <span${tooltipAttr(getGameplayGlossaryTooltip("feedbackTracker", "发展势头"))}>发展势头</span>
@@ -1372,6 +1901,11 @@ export class AppView {
         <span${tooltipAttr(getGameplayGlossaryTooltip("feedbackTracker", "失衡压力"))}>失衡压力</span>
         <strong>${gameplayState.trackers.instability} / 10</strong>
         <em>${describeTrackerState("instability", gameplayState.trackers.instability)}</em>
+      </article>
+      <article class="feedback-tracker" data-state="${(gameplayState.economy?.starEnergy ?? 0) >= 8 ? "positive" : "neutral"}" data-tooltip="${escapeHtml("星能是你每轮购买商店卡牌的资源。环境越平衡、文明越成熟，回收的星能通常越多。")}">
+        <span data-tooltip="${escapeHtml("星能是你每轮购买商店卡牌的资源。环境越平衡、文明越成熟，回收的星能通常越多。")}">星能</span>
+        <strong>${gameplayState.economy?.starEnergy ?? 0} / ${gameplayState.economy?.starEnergyCap ?? 0}</strong>
+        <em>${gameplayState.economy?.incomeLabel ?? "基础供能"} · 上轮回收 ${gameplayState.economy?.lastIncome ?? 0}</em>
       </article>
     `;
     this.feedbackList.innerHTML = gameplayState.turnFeedback.length
@@ -1386,6 +1920,59 @@ export class AppView {
           )
           .join("")
       : `<article class="feedback-entry" data-state="neutral"><strong>当前平稳</strong><p>本回合还没有形成明显的系统红利或危机。</p></article>`;
+
+    if (simulating) {
+      this.actionDetail.dataset.state = "simulation";
+      this.actionDetail.style.display = "none";
+      this.actionList.style.display = "none";
+      this.simulationTerminal.style.display = "grid";
+      this.simulationTerminal.innerHTML = `
+        <div class="simulation-terminal-head">
+          <div class="simulation-terminal-line">
+            <span class="simulation-terminal-prompt">&gt;</span>
+            <span class="simulation-terminal-kicker">SIMULATION_TERMINAL_ONLINE</span>
+            <button
+              class="simulation-speed-button"
+              type="button"
+              data-simulation-speed="true"
+              data-tooltip="${escapeHtml(`点击切换推演速度。当前 ${simulationSpeedLabel}，下一档 ${simulationSpeedMultiplier >= 3 ? "1x" : `${simulationSpeedMultiplier + 1}x`}`)}"
+            >SPD ${simulationSpeedLabel}</button>
+          </div>
+          <div class="simulation-terminal-line">
+            <span class="simulation-terminal-prompt">&gt;</span>
+            <strong>${gameplayState.simulation?.currentYearLabel ?? `星历 ${gameplayState.simulatedYears} 年`}</strong>
+            <span class="simulation-terminal-progress">${gameplayState.simulation?.progressLabel ?? ""}</span>
+          </div>
+        </div>
+        <div class="simulation-terminal-status">
+          <div class="simulation-terminal-line">
+            <span class="simulation-terminal-prompt">&gt;</span>
+            <span>ACTIVE_INTERVENTIONS :: ${(gameplayState.simulation?.activeInterventionLabels ?? []).join(" | ") || "NONE"}</span>
+          </div>
+        </div>
+        <div class="simulation-terminal-screen">
+          ${(gameplayState.simulation?.visibleLogs ?? [])
+            .map(
+              (entry) => `
+                <div class="terminal-log terminal-log-${entry.tone ?? "neutral"}">
+                  <span class="terminal-log-year">[${entry.yearLabel ?? ""}]</span>
+                  <span class="terminal-log-body">${entry.title} :: ${entry.detail}</span>
+                </div>
+              `,
+            )
+            .join("")}
+        </div>
+      `;
+      const terminalScreen = this.simulationTerminal.querySelector(".simulation-terminal-screen");
+      if (terminalScreen) {
+        terminalScreen.scrollTop = terminalScreen.scrollHeight;
+      }
+    } else {
+      this.simulationTerminal.style.display = "none";
+      this.simulationTerminal.innerHTML = "";
+      this.actionDetail.style.display = "grid";
+      this.actionList.style.display = "grid";
+    }
 
     if (ended) {
       this.actionDetail.dataset.state = gameplayState.status;
@@ -1408,7 +1995,13 @@ export class AppView {
       this.actionDetailNegative.innerHTML = "<li>本局已结束</li>";
       this.actionConfirm.disabled = true;
       this.actionConfirm.textContent = "本局结束";
+      this.actionRefresh.disabled = true;
+      this.actionRefresh.textContent = "商店关闭";
       this.actionList.innerHTML = "";
+      return;
+    }
+
+    if (simulating) {
       return;
     }
 
@@ -1417,13 +2010,15 @@ export class AppView {
     this.actionDetailTitle.dataset.tooltip = buildGameplayTextTooltip(selectedAction?.title);
     this.actionDetailFlavor.textContent = selectedAction?.flavor ?? "请选择一张行动卡。";
     this.actionDetailFlavor.dataset.tooltip = buildGameplayTextTooltip(selectedAction?.flavor);
-    this.actionDetailContext.textContent = selectedAction?.contextSummary ?? "请选择一张行动卡。";
-    this.actionDetailContext.dataset.tooltip = buildGameplayTextTooltip(selectedAction?.contextSummary);
+    this.actionDetailContext.textContent = selectedAction
+      ? `${selectedAction.contextSummary} 价格：${selectedAction.starEnergyCost ?? 0} 星能。${selectedAction.unlockNodeLabel ? ` 购入后点亮${selectedAction.unlockNodeTree === "technology" ? "科技树" : "文明树"}·${selectedAction.unlockNodeLabel}。` : ""}`
+      : "请选择一张行动卡。";
+    this.actionDetailContext.dataset.tooltip = buildGameplayTextTooltip(this.actionDetailContext.textContent);
     this.actionForecast.innerHTML = preview
       ? `
         <div class="action-forecast-head">
           <span class="action-block-label">回合预演</span>
-          <span class="action-forecast-subtle">${preview.outcomeLabel} · 结算后进入 T${preview.nextTurn}</span>
+          <span class="action-forecast-subtle">${preview.outcomeLabel} · 结算后进入 T${preview.nextTurn} · 购入后剩余 ${Math.max((gameplayState.economy?.starEnergy ?? 0) - (selectedAction?.starEnergyCost ?? 0), 0)} 星能</span>
         </div>
         <div class="action-forecast-grid">
           <article class="action-block action-block-forecast">
@@ -1459,30 +2054,60 @@ export class AppView {
           <article class="action-block action-block-forecast"><ul><li>选择一张世界响应卡后，即可预览环境、种群和系统反馈的变化趋势。</li></ul></article>
         </div>
       `;
-    this.actionDetailPositive.innerHTML = (selectedAction?.positiveEffects ?? ["暂无收益"]).map((entry) => `<li>${entry}</li>`).join("");
-    this.actionDetailNegative.innerHTML = (selectedAction?.negativeEffects ?? ["暂无代价"]).map((entry) => `<li>${entry}</li>`).join("");
-    this.actionConfirm.disabled = !selectedAction;
-    this.actionConfirm.textContent = selectedAction ? `确认执行` : "选择行动";
+    this.actionDetailPositive.innerHTML = (selectedAction?.positiveEffects ?? ["暂无收益"])
+      .map((entry) => `<li${tooltipAttr(buildGameplayTextTooltip(entry))}>${entry}</li>`)
+      .join("");
+    this.actionDetailNegative.innerHTML = (selectedAction?.negativeEffects ?? ["暂无代价"])
+      .map((entry) => `<li${tooltipAttr(buildGameplayTextTooltip(entry))}>${entry}</li>`)
+      .join("");
+    this.actionConfirm.disabled = (!selectedAction && !selectedActionIds.length) || !canAffordSelected;
+    this.actionConfirm.textContent = selectedActionIds.length
+      ? canAffordSelected
+        ? `购买并启动 · ${selectedCost} 星能`
+        : `星能不足 · 需 ${selectedCost}`
+      : selectedAction
+        ? canAffordSelected
+          ? `购买并启动 · ${selectedCost} 星能`
+          : `星能不足 · 需 ${selectedCost}`
+        : "选择项目";
     this.actionList.innerHTML = gameplayState.actions
       .map(
         (action) => `
-          <button class="action-card ${action.id === selectedAction?.id ? "is-selected" : ""}" type="button" data-action-id="${action.id}" data-tooltip="${escapeHtml(buildGameplayTextTooltip(`${action.title} ${action.cardSubtitle} ${action.contextSummary}`))}">
+          <button class="action-card ${action.id === selectedAction?.id ? "is-focused" : ""} ${selectedActionIds.includes(action.id) ? "is-selected" : ""} ${(gameplayState.economy?.starEnergy ?? 0) < (action.starEnergyCost ?? 0) ? "is-unaffordable" : ""}" type="button" data-action-id="${action.id}" data-tooltip="${escapeHtml(buildGameplayTextTooltip(`${action.title} ${action.cardSubtitle} ${action.contextSummary}`))}">
             <div class="action-card-head">
               <span class="action-card-source ${actionSourceClass(action.cardSourceKey)}">${action.cardSourceLabel ?? "世界"}</span>
+              <div class="action-card-head-tools">
+                ${action.variantLabel ? `<span class="action-card-variant">${action.variantLabel}</span>` : ""}
+                <span class="action-card-cost ${(gameplayState.economy?.starEnergy ?? 0) < (action.starEnergyCost ?? 0) ? "is-expensive" : ""}">${action.starEnergyCost ?? 0} 星能</span>
+                <span class="action-card-lock ${lockedActionIds.includes(action.id) ? "is-locked" : ""}" data-action-lock="${action.id}" title="${lockedActionIds.includes(action.id) ? "解除锁定" : "锁定到下轮"}">${lockedActionIds.includes(action.id) ? "锁定" : "留牌"}</span>
+              </div>
             </div>
             <strong${tooltipAttr(buildGameplayTextTooltip(action.title))}>${action.title}</strong>
-            <span class="action-card-subtitle"${tooltipAttr(buildGameplayTextTooltip(action.cardSubtitle))}>${action.cardSubtitle}</span>
+            <span class="action-card-subtitle"${tooltipAttr(buildGameplayTextTooltip(action.cardSubtitle))}>${action.marketFamilyLabel ?? "世界卡"} · ${action.cardSubtitle}</span>
             <div class="action-card-effects">${renderActionEffectChips(action)}</div>
           </button>
         `,
       )
       .join("");
     const willOpenLineageModal = hasOpenLineageModal && modalSelectedLineage;
+    const willOpenProgressionModal = !willOpenLineageModal && Boolean(this.progressionModalState.treeKey);
+    const progressionTreeKey = this.progressionModalState.treeKey;
     const wasOpenLineageModal = this.evolutionModal.dataset.open === "true";
-    this.evolutionModal.dataset.open = willOpenLineageModal ? "true" : "false";
-    this.evolutionModal.setAttribute("aria-hidden", willOpenLineageModal ? "false" : "true");
-    this.evolutionModalContent.innerHTML = willOpenLineageModal ? renderEvolutionTreeModal(visibleSpecies, modalSelectedLineage) : "";
-    if (willOpenLineageModal) {
+    this.evolutionModal.dataset.open = willOpenLineageModal || willOpenProgressionModal ? "true" : "false";
+    this.evolutionModal.setAttribute("aria-hidden", willOpenLineageModal || willOpenProgressionModal ? "false" : "true");
+    this.evolutionModalContent.innerHTML = willOpenLineageModal
+      ? renderEvolutionTreeModal(visibleSpecies, modalSelectedLineage)
+      : willOpenProgressionModal
+        ? renderProgressionTreeModal(
+            progressionTreeKey === "technology" ? "科技树" : "文明树",
+            progressionTreeKey === "technology" ? technologyNodes : civilizationNodes,
+            this.progressionModalState.selectedNodeId,
+            progressionTreeKey === "technology"
+              ? (gameplayState.progressionView?.routePriorities?.technology ?? [])
+              : (gameplayState.progressionView?.routePriorities?.civilization ?? []),
+          )
+        : "";
+    if (willOpenLineageModal || willOpenProgressionModal) {
       requestAnimationFrame(() => this.fitEvolutionCanvasView(!wasOpenLineageModal));
     } else {
       this.evolutionCanvasView.initialized = false;
